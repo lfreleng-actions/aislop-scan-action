@@ -20,8 +20,6 @@ SCRIPT = ROOT / "scripts" / "ruff_version.py"
 DEFAULT = "9.9.9"
 RUFF_REPO = "https://github.com/astral-sh/ruff-pre-commit"
 
-pytestmark = pytest.mark.xfail(strict=True, reason="resolver lands next")
-
 
 def hooks(*revs: str, repo: str = RUFF_REPO) -> str:
     text = "---\nrepos:\n"

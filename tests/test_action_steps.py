@@ -22,13 +22,11 @@ from pathlib import Path
 import pytest
 import ruff_version
 
-PENDING = pytest.mark.xfail(strict=True, reason="real Ruff lands next")
-
 ROOT = Path(__file__).resolve().parent.parent
 ACTION = ROOT / "action.yaml"
 
 NO_WAIT = {"RETRY_BASE_DELAY": "0", "RETRY_JITTER_PCT": "0"}
-RUFF_STEP = "Prepare project Ruff"
+RUFF_STEP = "Prepare Ruff"
 
 
 def step_script(name: str) -> str:
@@ -209,11 +207,7 @@ def test_install_retries_the_unlocked_install_too(tmp_path: Path) -> None:
     assert npm_runs(tmp_path) == 3
 
 
-@pytest.mark.parametrize(
-    "engine",
-    [pytest.param(True, marks=PENDING), False],
-    ids=["packaged", "absent"],
-)
+@pytest.mark.parametrize("engine", [True, False], ids=["packaged", "absent"])
 def test_install_removes_the_packaged_python_engine(
     tmp_path: Path, engine: bool
 ) -> None:
@@ -338,7 +332,6 @@ def test_engines_report_only_the_languages_actually_missing(tmp_path: Path) -> N
     assert "Python" not in proc.stdout.split("missing:")[1]
 
 
-@PENDING
 def test_engines_are_ready_with_the_prepared_ruff_and_golangci_lint(
     tmp_path: Path,
 ) -> None:
@@ -349,7 +342,6 @@ def test_engines_are_ready_with_the_prepared_ruff_and_golangci_lint(
     assert outputs(tmp_path)["ready"] == "true"
 
 
-@PENDING
 def test_engines_retry_aislop_tools_for_golangci_lint_alone(
     tmp_path: Path,
 ) -> None:
@@ -443,7 +435,6 @@ def default_ruff() -> str:
             ruff_hooks("v0.17.2"),
             "0.17.2",
             id="auto-pre-commit",
-            marks=PENDING,
         ),
         pytest.param(
             "auto",
@@ -452,7 +443,6 @@ def default_ruff() -> str:
             "",
             DEFAULT,
             id="auto-default",
-            marks=PENDING,
         ),
         pytest.param(
             "auto",
@@ -472,10 +462,8 @@ lint = ['Ruff ( == 0.17.4 ) ; sys_platform == "linux"']
             None,
             id="plain-and-marker-pins",
         ),
-        pytest.param("", LOCK_RUFF, "", "", "0.17.5", id="empty-lock", marks=PENDING),
-        pytest.param(
-            "", LOCK_OTHER, "", "", DEFAULT, id="empty-default", marks=PENDING
-        ),
+        pytest.param("", LOCK_RUFF, "", "", "0.17.5", id="empty-lock"),
+        pytest.param("", LOCK_OTHER, "", "", DEFAULT, id="empty-default"),
         pytest.param(
             "",
             LOCK_OTHER,
@@ -483,7 +471,6 @@ lint = ['Ruff ( == 0.17.4 ) ; sys_platform == "linux"']
             ruff_hooks("v0.17.2"),
             "0.17.2",
             id="empty-skips-a-marker-pin",
-            marks=PENDING,
         ),
         ("ruff @ https://example.invalid", "", "", "", None),
         (
@@ -565,7 +552,7 @@ echo '{"cliVersion": "0.22.1", "score": 100, "diagnostics": []}'
     [
         ("0.17.5", "0.17.5"),
         ("auto", "0.17.4"),
-        pytest.param("", "0.17.4", id="empty", marks=PENDING),
+        pytest.param("", "0.17.4", id="empty"),
     ],
 )
 def test_scan_uses_the_prepared_ruff(
