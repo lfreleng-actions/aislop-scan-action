@@ -11,10 +11,12 @@
 # integrity hashes in the lock file verify the npm download. It then
 # provisions the engine binaries aislop shells out to, because a scan
 # without them silently under-reports: a real Ruff, at the version the
-# project pins or else at the action's own ruff-pre-commit rev, in
-# place of the subset engine aislop 0.23.0 started packaging (which the
-# action removes), and golangci-lint, which aislop-tools downloads
-# since 0.14.0 dropped the package postinstall hook that fetched it.
+# project pins or else at the action's own ruff-pre-commit rev, which
+# the scan selects with aislop's --ruff project switch from 0.24.0 (for
+# an older aislop-version the action removes the packaged subset engine
+# 0.23.x would run instead), and golangci-lint, which aislop-tools
+# downloads since 0.14.0 dropped the package postinstall hook that
+# fetched it.
 # Downloads retry transient failures (four retries, 180 seconds; see
 # scripts/retry.sh).
 # A single scan writes a JSON report, the bundled converter derives the
@@ -75,7 +77,8 @@ inputs:
     description: >-
       Additional raw arguments appended to the aislop call. The action
       selects the output format itself, so --sarif and --format are
-      rejected.
+      rejected. The action also selects the Ruff engine itself and
+      scans with the Ruff it prepared, so --ruff is rejected.
     required: false
     default: ''
   annotate:
@@ -229,21 +232,34 @@ runs:
         fi
         echo "aislop=${bin}" >> "$GITHUB_OUTPUT"
         "${bin}" -V
-        # aislop 0.23.0 added a packaged Python engine and runs it for
-        # ruff whenever it is executable, ahead of a project venv and
-        # the PATH. It implements a subset of Ruff's rules, leaves the
-        # rest unchecked and lowers the score for them, and aislop
-        # offers no supported way to select an external Ruff. Removing
-        # it restores aislop's own fallback order (a trusted .venv or
-        # venv in the scan root, then the PATH, then tools/bin), which
-        # the next steps rely on to run the resolved Ruff. Releases
-        # before 0.23.0 ship no such directory.
-        engine="${work}/node_modules/aislop/tools/python"
-        rm -rf "${engine}"
-        if [ -e "${engine}" ]; then
-          echo "error: could not remove aislop's Python engine: ${engine}" >&2
-          exit 1
-        fi
+        # aislop 0.23.0 added a packaged Python engine that implements
+        # a subset of Ruff's rules. From 0.24.0, `ci --ruff project`
+        # runs Ruff from a trusted project venv, then the PATH, where
+        # the next steps put the resolved Ruff; the scan step passes it
+        # when this step reports ruff-switch=true. Earlier releases
+        # lack the switch and reject it, and 0.23.x runs the packaged
+        # engine whenever it is executable, so for them remove it,
+        # which restores aislop's own fallback order (a trusted .venv
+        # or venv in the scan root, then the PATH, then tools/bin).
+        # Releases before 0.23.0 ship no such directory. Capture the
+        # help before matching it: under pipefail a reader that exits
+        # early could fail a pipeline.
+        help="$("${bin}" ci --help 2> /dev/null || true)"
+        case "${help}" in
+          *--ruff*)
+            echo 'ruff-switch=true' >> "$GITHUB_OUTPUT"
+            ;;
+          *)
+            engine="${work}/node_modules/aislop/tools/python"
+            rm -rf "${engine}"
+            if [ -e "${engine}" ]; then
+              echo "error: could not remove aislop's Python engine:" \
+                   "${engine}" >&2
+              exit 1
+            fi
+            echo 'ruff-switch=false' >> "$GITHUB_OUTPUT"
+            ;;
+        esac
 
     # Use a fixed interpreter for the bundled scripts without changing the
     # caller's Python environment or reading its .python-version file.
@@ -315,10 +331,11 @@ runs:
         # whose binary is absent while still emitting a score, which
         # reads as a clean repository rather than an incomplete scan.
         # Ruff is the one the previous step prepared: from 0.23.0 the
-        # npm package no longer downloads it, and the action removes
-        # the packaged Python engine that replaced it. golangci-lint
-        # comes from the aislop-tools entry point (0.14.0 moved it
-        # there from a package postinstall hook), or from the runner.
+        # npm package no longer downloads it, and the scan selects it
+        # over the packaged Python engine (see the install step).
+        # golangci-lint comes from the aislop-tools entry point (0.14.0
+        # moved it there from a package postinstall hook), or from the
+        # runner.
         tools="${WORKDIR}/node_modules/.bin/aislop-tools"
         engine_bin="${WORKDIR}/node_modules/aislop/tools/bin"
         # shellcheck source=scripts/retry.sh
@@ -418,6 +435,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         PYTHON: ${{ steps.python.outputs.python-path }}
         RUFF_BIN_DIR: ${{ steps.ruff.outputs.bin }}
+        RUFF_SWITCH: ${{ steps.install.outputs.ruff-switch }}
       run: |
         set -euo pipefail
         case "${SCAN_MODE}" in
@@ -441,6 +459,12 @@ runs:
                    'derives the SARIF from it'
               exit 1
               ;;
+            --ruff|--ruff=*)
+              echo "::error::extra-args must not select the Ruff engine" \
+                   "('${arg}'): the action selects it itself and scans" \
+                   'with the Ruff it prepared'
+              exit 1
+              ;;
           esac
         done
         args=(ci)
@@ -452,6 +476,10 @@ runs:
             args+=(--base "${BASE}")
             scope="changed files vs ${BASE}"
           fi
+        fi
+        # Select the prepared Ruff where aislop has the switch.
+        if [ "${RUFF_SWITCH}" = 'true' ]; then
+          args+=(--ruff project)
         fi
         # Write outputs into a fresh directory outside the audited
         # workspace so the scan never leaves untracked files behind

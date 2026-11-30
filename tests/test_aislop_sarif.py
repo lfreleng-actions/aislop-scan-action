@@ -4,10 +4,12 @@
 
 The golden tests run the pinned aislop over each fixture tree twice,
 once for JSON and once for SARIF, and require the converted JSON to
-equal aislop's own SARIF. They find aislop through the ``aislop``
-fixture in conftest.py, which skips without the pinned version and
-fails instead when ``AISLOP_BIN`` is set, so CI cannot pass by
-skipping.
+equal aislop's own SARIF. Each scan passes ``--ruff project``, as the
+action does, so the reports hold the findings of the Ruff on the PATH
+rather than of aislop's packaged Python engine. They find aislop
+through the ``aislop`` fixture in conftest.py, which skips without the
+pinned version and fails instead when ``AISLOP_BIN`` is set, so CI
+cannot pass by skipping.
 """
 
 import json
@@ -37,16 +39,17 @@ GIT = [
 
 
 def _scan(aislop: str, tree: Path, *args: str) -> Any:
-    """Run ``aislop ci`` in tree and parse its stdout."""
+    """Run ``aislop ci --ruff project`` in tree and parse its stdout."""
+    command = [aislop, "ci", "--ruff", "project", *args]
     out = subprocess.run(
-        [aislop, "ci", *args],
+        command,
         cwd=tree,
         env=ENV,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert out.stdout, f"aislop ci {' '.join(args)} wrote nothing: {out.stderr}"
+    assert out.stdout, f"aislop {' '.join(command[1:])} wrote nothing: {out.stderr}"
     return json.loads(out.stdout)
 
 
