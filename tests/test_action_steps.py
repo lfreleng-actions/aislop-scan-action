@@ -134,7 +134,14 @@ if [ "${runs}" -le "${NPM_FAILURES}" ]; then
   exit 1
 fi
 mkdir -p node_modules/.bin
-printf '#!/bin/sh\\necho 0.20.0\\n' > node_modules/.bin/aislop
+cat > node_modules/.bin/aislop << 'EOF'
+#!/bin/sh
+if [ "$1" = 'ci' ]; then
+  printf '%s\\n' "${AISLOP_HELP}"
+  exit "${AISLOP_HELP_EXIT:-0}"
+fi
+echo 0.20.0
+EOF
 chmod +x node_modules/.bin/aislop
 if [ "${NPM_ENGINE}" = 'true' ]; then
   engine=node_modules/aislop/tools/python/linux-x64
@@ -145,8 +152,16 @@ fi
 """
 
 
+HELP_WITH_SWITCH = "Options:\n  --changes\n  --ruff <mode>  project or packaged\n"
+HELP_WITHOUT_SWITCH = "Options:\n  --changes\n  --base <ref>\n"
+
+
 def run_install(
-    tmp_path: Path, failures: int, engine: bool = False
+    tmp_path: Path,
+    failures: int,
+    engine: bool = False,
+    help_text: str = HELP_WITHOUT_SWITCH,
+    help_exit: int = 0,
 ) -> subprocess.CompletedProcess[str]:
     state = tmp_path / "state"
     state.mkdir(exist_ok=True)
@@ -158,6 +173,8 @@ def run_install(
             "STUB_STATE": str(state),
             "NPM_FAILURES": str(failures),
             "NPM_ENGINE": "true" if engine else "false",
+            "AISLOP_HELP": help_text,
+            "AISLOP_HELP_EXIT": str(help_exit),
             "VERSION": "0.20.0",
             "LOCKED": "true",
         },
@@ -207,17 +224,43 @@ def test_install_retries_the_unlocked_install_too(tmp_path: Path) -> None:
     assert npm_runs(tmp_path) == 3
 
 
-@pytest.mark.parametrize("engine", [True, False], ids=["packaged", "absent"])
-def test_install_removes_the_packaged_python_engine(
-    tmp_path: Path, engine: bool
+@pytest.mark.xfail(strict=True, reason="ruff-switch output not yet reported")
+def test_install_keeps_the_packaged_engine_when_aislop_has_the_switch(
+    tmp_path: Path,
 ) -> None:
-    # aislop 0.23.0 runs this engine for ruff whenever it is executable;
-    # earlier releases ship no such directory, so its absence is fine.
-    proc = run_install(tmp_path, failures=0, engine=engine)
+    # From 0.24.0 aislop selects the Ruff itself (--ruff project), so
+    # the packaged engine stays in place.
+    proc = run_install(tmp_path, failures=0, engine=True, help_text=HELP_WITH_SWITCH)
     assert proc.returncode == 0, proc.stderr
-    workdir = Path(outputs(tmp_path)["workdir"])
+    result = outputs(tmp_path)
+    workdir = Path(result["workdir"])
+    assert (workdir / "node_modules" / "aislop" / "tools" / "python").is_dir()
+    assert result["ruff-switch"] == "true"
+
+
+@pytest.mark.xfail(strict=True, reason="ruff-switch output not yet reported")
+@pytest.mark.parametrize(
+    ("engine", "help_exit"),
+    [(True, 0), (False, 0), (True, 1)],
+    ids=["packaged", "absent", "unreadable-help"],
+)
+def test_install_removes_the_packaged_engine_without_the_switch(
+    tmp_path: Path, engine: bool, help_exit: int
+) -> None:
+    # Before 0.24.0 aislop runs this engine for ruff whenever it is
+    # executable and has no switch to choose another; releases before
+    # 0.23.0 ship no such directory, so its absence is fine. Help text
+    # that cannot be read counts as no switch.
+    help_text = "" if help_exit else HELP_WITHOUT_SWITCH
+    proc = run_install(
+        tmp_path, failures=0, engine=engine, help_text=help_text, help_exit=help_exit
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = outputs(tmp_path)
+    workdir = Path(result["workdir"])
     assert (workdir / "node_modules" / ".bin" / "aislop").exists()
     assert not (workdir / "node_modules" / "aislop" / "tools" / "python").exists()
+    assert result["ruff-switch"] == "false"
 
 
 # --- Provision engine binaries ------------------------------------------
@@ -606,3 +649,87 @@ def test_scan_uses_the_prepared_ruff(
     )
     assert proc.returncode == 0, proc.stderr
     assert log.read_text().splitlines() == ["project check", "project format"]
+
+
+# Records the arguments the scan passes, one per line.
+AISLOP_ARGS_STUB = """\
+#!/bin/sh
+printf '%s\\n' "$@" > "$ARGS_LOG"
+echo '{"cliVersion": "0.24.0", "score": 100, "diagnostics": []}'
+"""
+
+
+@pytest.mark.parametrize(
+    ("switch", "wanted"),
+    [
+        pytest.param(
+            "true",
+            ["ci", "--changes", "--base", "origin/main", "--ruff", "project"],
+            marks=pytest.mark.xfail(strict=True, reason="--ruff not yet passed"),
+            id="with-switch",
+        ),
+        pytest.param(
+            "false", ["ci", "--changes", "--base", "origin/main"], id="without"
+        ),
+    ],
+)
+def test_scan_selects_project_ruff_with_the_switch(
+    tmp_path: Path, switch: str, wanted: list[str]
+) -> None:
+    aislop = tmp_path / "aislop"
+    write_executable(aislop, AISLOP_ARGS_STUB)
+    log = tmp_path / "args.log"
+    proc = run_step(
+        tmp_path,
+        "Run aislop scan (advisory)",
+        {
+            "AISLOP_BIN": str(aislop),
+            "SCAN_MODE": "changes",
+            "BASE": "origin/main",
+            "WORKDIR": str(tmp_path),
+            "EXTRA_ARGS": "",
+            "ENGINES_READY": "true",
+            "PYTHON": sys.executable,
+            "RUFF_SWITCH": switch,
+            "ARGS_LOG": str(log),
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text().splitlines() == wanted
+
+
+@pytest.mark.xfail(strict=True, reason="--ruff not yet rejected")
+@pytest.mark.parametrize("switch", ["true", "false"])
+@pytest.mark.parametrize(
+    ("extra_args", "named"),
+    [("--ruff packaged", "--ruff"), ("--ruff=packaged", "--ruff=packaged")],
+    ids=["separate", "joined"],
+)
+def test_scan_rejects_ruff_in_extra_args(
+    tmp_path: Path, switch: str, extra_args: str, named: str
+) -> None:
+    # The action selects the Ruff engine itself, whether or not aislop
+    # has the switch, so a caller cannot choose the packaged engine.
+    aislop = tmp_path / "aislop"
+    write_executable(aislop, AISLOP_ARGS_STUB)
+    log = tmp_path / "args.log"
+    proc = run_step(
+        tmp_path,
+        "Run aislop scan (advisory)",
+        {
+            "AISLOP_BIN": str(aislop),
+            "SCAN_MODE": "changes",
+            "BASE": "origin/main",
+            "WORKDIR": str(tmp_path),
+            "EXTRA_ARGS": extra_args,
+            "ENGINES_READY": "true",
+            "PYTHON": sys.executable,
+            "RUFF_SWITCH": switch,
+            "ARGS_LOG": str(log),
+        },
+    )
+    assert proc.returncode != 0
+    assert f"::error::extra-args must not select the Ruff engine ('{named}')" in (
+        proc.stdout
+    )
+    assert not log.exists()
