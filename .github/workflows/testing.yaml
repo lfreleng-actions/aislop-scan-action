@@ -6,7 +6,9 @@
 # source tree. Uses the local action via '$/'. Pull requests scan the
 # changed files against the base branch; pushes and manual runs scan
 # the full repository. A second job runs the unit tests, including the
-# golden comparison of the SARIF converter against the pinned aislop.
+# golden comparison of the SARIF converter against the pinned aislop
+# and the guard on the Ruff fallback the action relies on, with aislop
+# and Ruff prepared as the action prepares them.
 name: "Test GitHub Action 🧪"
 
 # yamllint disable-line rule:truthy
@@ -182,10 +184,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # Install aislop exactly as action.yaml does: npm ci against the
-      # bundled lock file, then the engine binaries. The golden test
-      # compares against this pinned version, so a Dependabot bump that
-      # changes aislop's SARIF fails here.
+      # Prepare aislop as action.yaml does: npm ci against the bundled
+      # lock file, remove the packaged Python engine, fetch
+      # golangci-lint, and put the Ruff the action would resolve for
+      # this repository on the PATH. The golden test compares against
+      # this pinned version, so a Dependabot bump that changes aislop's
+      # SARIF fails here, and the Ruff guard fails when aislop stops
+      # running the Ruff on the PATH.
       - name: "Install pinned aislop"
         shell: "bash"
         run: |
@@ -195,10 +200,24 @@ jobs:
           mkdir -p "${work}"
           cp package.json package-lock.json "${work}/"
           (cd "${work}" && npm ci --no-audit --no-fund --loglevel=error)
+          engine="${work}/node_modules/aislop/tools/python"
+          rm -rf "${engine}"
+          test ! -e "${engine}"
           # aislop-tools also fails on the optional .NET analyzers; the
           # check below and the fixture-coverage test judge the result.
           (cd "${work}" && node_modules/.bin/aislop-tools) || true
-          test -x "${work}/node_modules/aislop/tools/bin/ruff"
+          test -x "${work}/node_modules/aislop/tools/bin/golangci-lint"
+          version="$(python3 -I scripts/ruff_version.py \
+            -- '' . .pre-commit-config.yaml)"
+          python3 -I -m venv "${work}/ruff-env"
+          "${work}/ruff-env/bin/python" -I -m pip --isolated \
+            --disable-pip-version-check --no-cache-dir install \
+            --index-url https://pypi.org/simple --no-deps \
+            --only-binary=:all: "ruff==${version}"
+          mkdir -p "${work}/ruff-bin"
+          mv "${work}/ruff-env/bin/ruff" "${work}/ruff-bin/ruff"
+          "${work}/ruff-bin/ruff" --version
+          echo "${work}/ruff-bin" >> "$GITHUB_PATH"
           echo "AISLOP_BIN=${work}/node_modules/.bin/aislop" \
             >> "$GITHUB_ENV"
 

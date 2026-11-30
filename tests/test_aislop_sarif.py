@@ -4,10 +4,10 @@
 
 The golden tests run the pinned aislop over each fixture tree twice,
 once for JSON and once for SARIF, and require the converted JSON to
-equal aislop's own SARIF. They find aislop through ``AISLOP_BIN`` or
-the PATH and skip when neither provides the version package.json
-pins; with ``AISLOP_BIN`` set, a missing binary or another version
-fails instead, so CI cannot pass by skipping.
+equal aislop's own SARIF. They find aislop through the ``aislop``
+fixture in conftest.py, which skips without the pinned version and
+fails instead when ``AISLOP_BIN`` is set, so CI cannot pass by
+skipping.
 """
 
 import json
@@ -24,7 +24,6 @@ ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FIXTURE_NAMES = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir())
 SCRIPT = ROOT / "scripts" / "aislop_sarif.py"
-PINNED = json.loads((ROOT / "package.json").read_text())["dependencies"]["aislop"]
 ENV = {**os.environ, "AISLOP_NO_TELEMETRY": "1", "AISLOP_NO_HISTORY": "1"}
 GIT = [
     "git",
@@ -35,32 +34,6 @@ GIT = [
     "-c",
     "commit.gpgsign=false",
 ]
-
-
-def _version(binary: str) -> str:
-    """Return the version an aislop binary reports."""
-    out = subprocess.run([binary, "-V"], capture_output=True, text=True, check=True)
-    return out.stdout.strip()
-
-
-@pytest.fixture(scope="session")
-def aislop() -> str:
-    """Path to the pinned aislop binary, or skip the golden tests."""
-    explicit = os.environ.get("AISLOP_BIN")
-    if explicit:
-        if not os.access(explicit, os.X_OK):
-            pytest.fail(f"AISLOP_BIN={explicit} is not an executable file")
-        found = _version(explicit)
-        if found != PINNED:
-            pytest.fail(f"AISLOP_BIN is aislop {found}; package.json pins {PINNED}")
-        return explicit
-    binary = shutil.which("aislop") or ""
-    if not binary:
-        pytest.skip("aislop is not installed; set AISLOP_BIN to run the golden tests")
-    found = _version(binary)
-    if found != PINNED:
-        pytest.skip(f"aislop on PATH is {found}; the golden tests need {PINNED}")
-    return binary
 
 
 def _scan(aislop: str, tree: Path, *args: str) -> Any:
@@ -127,7 +100,7 @@ def test_fixtures_cover_the_mapping(reports: list[Any]) -> None:
     }
     missing = [name for name, ok in checks.items() if not ok]
     assert not missing, (
-        f"fixtures lack {missing}; are the engine binaries (aislop-tools) installed?"
+        f"fixtures lack {missing}; are the engine binaries installed (a real Ruff on the PATH, golangci-lint from aislop-tools)?"
     )
 
 

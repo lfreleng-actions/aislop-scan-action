@@ -130,11 +130,12 @@ than blame the pull request (see [Scan coverage](#scan-coverage)):
    temporary directory outside the audited workspace. The action
    retries a transient registry failure (see
    [Download resilience](#download-resilience)).
-3. The action provisions the engine binaries aislop shells out to —
-   `ruff` for Python, `golangci-lint` for Go — with the bundled
-   `aislop-tools` installer. aislop 0.14.0 dropped the postinstall
-   hook that used to fetch them, so without this step those engines
-   report nothing, inflating the score. See
+3. The action provisions the engine binaries aislop shells out to.
+   It removes the partial Python engine aislop packages, resolves a
+   Ruff version (the project's own pin, else the action's default)
+   and installs that Ruff from PyPI, then fetches `golangci-lint`
+   for Go with the bundled `aislop-tools` installer. Without these
+   binaries those engines report nothing, inflating the score. See
    [Engine binaries](#engine-binaries).
 4. aislop scans the changed files (`scan-mode: changes`, compared
    against `base`) or the full working tree (`scan-mode: full`) once,
@@ -157,61 +158,107 @@ than blame the pull request (see [Scan coverage](#scan-coverage)):
 
 aislop implements some engines itself and delegates others to external
 binaries: Python formatting and linting run through `ruff`, and Go
-linting through `golangci-lint`. The npm package bundles neither.
-Releases before 0.14.0 fetched them from a package `postinstall` hook;
-0.14.0 dropped that hook and moved the work into an explicit
-`aislop-tools` entry point, so installing the CLI alone now leaves
-both binaries absent.
+linting through `golangci-lint`.
 
-That failure is silent. A scan missing `ruff` does not error; it
-reports zero Python findings and returns a higher score, which reads
-like a clean repository. The action runs the bundled `aislop-tools`
-installer after `npm ci` and verifies the result.
+That failure is silent. A scan missing an engine binary does not
+error; it reports zero findings for that language and returns a higher
+score, which reads like a clean repository. The action provisions both
+binaries before the scan and verifies the result.
 
-Verification checks the binaries on disk rather than the installer's
-exit code. `aislop-tools` exits non-zero if any bundled tool fails,
-including the optional .NET analyzers it fetches from `api.nuget.org`,
-even when `ruff` and `golangci-lint` installed cleanly — so the exit
-code alone cannot separate a partial failure from a total one.
+### Ruff
 
-A system installation counts. aislop resolves `ruff` and
-`golangci-lint` from the PATH as well as from its bundled copies, so a
-runner that preinstalls them keeps full coverage even when the
-download fails.
+From 0.23.0 the npm package ships its own Python engine under
+`tools/python`, which reports itself as a Ruff build, and
+`aislop-tools` no longer downloads Ruff. aislop runs that engine for
+`ruff` whenever present, ahead of a project virtual environment and
+the PATH. It implements a subset of Ruff's rules: with a common
+selection such as `["E", "W", "F", "I", "B", "C4", "UP"]` it leaves
+the rest unchecked and reports a repository-level
+`ruff/unsupported-rules` warning that lowers the score. aislop offers no
+supported way to select an external Ruff, so the action deletes
+`tools/python` from its own temporary install (a no-op before 0.23.0).
+aislop then resolves `ruff` as it did through 0.22.x: a trusted
+`.venv` or `venv` in the scan root, then the PATH, then `tools/bin`.
 
-Set `ruff-version: 'auto'` to use the project's pinned Ruff. The action
-looks for `ruff` in `uv.lock` first, then for an exact `ruff==X.Y.Z` pin
-in the `[dependency-groups]` table of `pyproject.toml`. It reads both
-files from `working-directory` and keeps aislop's normal resolution if
-neither supplies a pin. If `uv.lock` lacks a Ruff entry and a dependency
-group's exact Ruff pin has an environment marker, `auto` stops and asks
-for an explicit version rather than evaluating the marker. Set
-`ruff-version` to an exact version (for example `'0.17.5'`) to handle
-such pins, choose between conflicting pins, or use a pin from elsewhere
-(such as pre-commit).
+aislop runs Ruff with no rule or configuration flags, so a scan applies
+the project's own Ruff configuration; the Ruff version alone can differ
+from the one the project runs itself. So the action installs a real
+Ruff for every scan, at the first version it finds in this order:
 
-The action installs the selected wheel from PyPI in a temporary
+1. `ruff-version` set to an exact version (for example `'0.17.5'`).
+2. `ruff` in the scan root's `uv.lock`.
+3. An exact `ruff==X.Y.Z` pin in the `[dependency-groups]` table of
+   the scan root's `pyproject.toml`.
+4. The `rev` of the `https://github.com/astral-sh/ruff-pre-commit`
+   entry in the scan root's `.pre-commit-config.yaml`: a tag such as
+   `v0.17.6`, or the `# frozen: v0.17.6` label that pre-commit's
+   `--freeze` option writes after a full commit SHA.
+5. The action's default: the same entry of the action's own
+   `.pre-commit-config.yaml`.
+
+The action reads each project file from `working-directory`, never
+from a parent directory. With `ruff-version` empty (the default), a
+source that conflicts (two Ruff versions) or that the action cannot
+read raises a warning naming it, and the action moves on to the next
+source: a required check must not fail on a project's ambiguous pin.
+With `ruff-version: 'auto'` such a source stops the action and asks
+for an explicit version instead. A dependency group's exact Ruff pin
+that carries an environment marker counts as unreadable, since the
+action does not interpret markers.
+
+The action does not parse `.pre-commit-config.yaml` as YAML. It reads
+one layout, the one `pre-commit autoupdate` writes: a `- repo:` line
+naming `ruff-pre-commit`, then its `rev:` line, each unquoted and with
+nothing else on the line but the `# frozen:` label. An entry written
+any other way, or a rev that names no release, supplies no pin, and
+the action moves on to the next source without a warning. A project
+that writes the entry another way sets `ruff-version`. Two entries
+naming different versions conflict, like two versions in `uv.lock`.
+The step log names the version and the source that supplied it.
+
+The action installs the resolved wheel from PyPI in a temporary
 environment and prepends its binary directory to `PATH` for the scan.
 It does not install project dependencies or change `PATH` for later
 steps. A trusted Ruff in the scan root's existing `.venv` or `venv`
 still takes precedence in aislop. If the wheel install fails, the
-action stops rather than scan with a different version. Enable
-automatic selection for checkouts whose Ruff pin you trust.
+action stops rather than scan with a different version. Set
+`ruff-version` explicitly for checkouts whose Ruff pins you do not
+trust.
+
+### golangci-lint
+
+Releases before 0.14.0 fetched `golangci-lint` from a package
+`postinstall` hook; 0.14.0 moved that work into an explicit
+`aislop-tools` entry point, so installing the CLI alone leaves it
+absent. The action runs `aislop-tools` after `npm ci`.
+
+Verification checks the binary on disk rather than the installer's
+exit code. `aislop-tools` exits non-zero if any bundled tool fails,
+including the optional .NET analyzers it fetches from `api.nuget.org`,
+even when `golangci-lint` installed cleanly — so the exit code alone
+cannot separate a partial failure from a total one.
+
+A system installation counts. aislop resolves `golangci-lint` from the
+PATH as well as from its bundled copy, so a runner that preinstalls it
+keeps full coverage even when the download fails.
+
+### Readiness
 
 The report's per-engine `skipped` flag cannot stand in for this check
 either: it also reads `true` when the scan scope holds no files of
 that language, which is routine in `changes` mode.
 
 When `aislop-version` selects a pre-0.14.0 release the installer is
-absent, so the action skips it and checks the binaries the postinstall
+absent, so the action skips it and checks the binary the postinstall
 hook left behind.
 
 When a required binary goes missing the action fails, naming the
 languages that binary covers, and the `engines-ready` output reports
-`false`. That output tracks `ruff` and `golangci-lint`; the optional
-.NET analyzers can fail without changing it. Set `require-engines` to
-`'false'` to downgrade the failure to a warning and scan with reduced
-coverage.
+`false`. That output tracks the prepared `ruff` and `golangci-lint`;
+the optional .NET analyzers can fail without changing it. Set
+`require-engines` to `'false'` to downgrade a missing `golangci-lint`
+to a warning and scan with reduced coverage. A failed Ruff install
+fails the scan whatever `require-engines` says.
 
 ## Download resilience
 
@@ -224,14 +271,14 @@ downloads:
 - **`npm ci`** (or `npm install` for an `aislop-version` override)
   retries a failed install. npm reuses the tarballs it already cached, so
   a retry fetches what failed.
-- **`aislop-tools`** retries until `ruff` and `golangci-lint` are both
-  present. The installer gives up after three tries about a second
+- **`aislop-tools`** retries until `golangci-lint` is present. The
+  installer gives up after three tries about a second
   apart, so the action wraps it. Rerunning is safe because it skips a
   tool already installed. The retry judges the outcome rather than the
   exit code, so a failing optional .NET analyzer download never triggers
   one.
-- **Ruff wheel install** retries when `ruff-version` selects a project
-  pin or an explicit version.
+- **Ruff wheel install** runs for every scan and retries a failed
+  download from PyPI.
 
 The schedule allows at most four retries, waiting about
 10, 20, 40 and 80 seconds, each wait cut by up to a quarter at random so
@@ -239,8 +286,8 @@ that parallel jobs do not retry in step. The action stops retrying once
 the next wait would take a step past 180 seconds. `scripts/retry.sh`
 implements the schedule.
 
-When retries fail, the action behaves as before: a failed install fails
-the step, and missing engine binaries follow `require-engines`.
+When retries fail, a failed aislop or Ruff install fails the step, and
+a missing `golangci-lint` follows `require-engines`.
 
 ## Scan coverage
 
@@ -301,11 +348,11 @@ then re-run.
 | `base`               | `""`      | Git ref changes compare against (for example `origin/main`). Empty compares to HEAD.              |
 | `working-directory`  | `.`       | Path within the workspace to scan.                                                                |
 | `aislop-version`     | `""`      | Override the bundled pin (for example `0.16.0`). Bypasses the bundled lock file.                  |
-| `ruff-version`       | `""`      | Exact Ruff version or `auto` to read project pins. Empty keeps default resolution.                |
+| `ruff-version`       | `""`      | Exact Ruff version, or `auto` (strict) or empty (lenient) to resolve the project's pin.           |
 | `extra-args`         | `""`      | Extra raw arguments appended to the aislop call; the action rejects `--sarif` and `--format`.     |
 | `annotate`           | `'true'`  | Emit inline annotations for the top findings: `'true'` or `'false'`.                              |
 | `upload-sarif`       | `'false'` | Publish SARIF to code scanning from the action: `'true'` or `'false'`.                            |
-| `require-engines`    | `'true'`  | Fail when `ruff` or `golangci-lint` go missing; `'false'` warns and scans anyway.                 |
+| `require-engines`    | `'true'`  | Fail when `ruff` or `golangci-lint` go missing; `'false'` warns about `golangci-lint` and scans.  |
 | `summary-repository` | `""`      | owner/repo label for step-summary links; takes effect when paired with a valid `summary-sha`.     |
 | `summary-sha`        | `""`      | Commit SHA (7–40 hex digits) for step-summary links; pairs with `summary-repository`.             |
 
@@ -349,13 +396,14 @@ extra secrets.
 Runners with a restrictive egress policy need to allow:
 
 - `registry.npmjs.org:443` — the aislop package install.
-- `pypi.org:443`, `files.pythonhosted.org:443` — the optional Ruff
-  wheel install when `ruff-version` selects a version.
+- `pypi.org:443`, `files.pythonhosted.org:443` — the Ruff wheel
+  install, which every scan runs. Blocking these makes the action
+  fail.
 - `github.com:443`, `release-assets.githubusercontent.com:443` — the
-  `aislop-tools` installer downloads the `ruff` and `golangci-lint`
-  engine binaries from GitHub releases. Blocking these makes the
-  action fail unless the runner already provides those tools on the
-  PATH, or `require-engines` is `'false'`.
+  `aislop-tools` installer downloads the `golangci-lint` engine binary
+  from GitHub releases. Blocking these makes the action fail unless
+  the runner already provides `golangci-lint` on the PATH, or
+  `require-engines` is `'false'`.
 - `github.com:443`, `raw.githubusercontent.com:443`,
   `release-assets.githubusercontent.com:443` — needed where the
   runner's tool cache lacks Python 3.12, so `actions/setup-python`
@@ -390,12 +438,19 @@ scan step, and no partial SARIF file remains.
 `tests/fixtures/` with the pinned aislop in both formats and requires
 the converted SARIF to equal aislop's own. The testing workflow runs it
 on every pull request, so an aislop bump that changes its SARIF fails
-there rather than drifting. To run it locally, install the pinned
-aislop and its engine binaries, then point `AISLOP_BIN` at it:
+there rather than drifting. To run it locally, prepare the pinned
+aislop as the testing workflow does: install it with `npm ci`, delete
+its `node_modules/aislop/tools/python` directory, run `aislop-tools`,
+and put the Ruff version `scripts/ruff_version.py` resolves for this
+repository on the PATH. Then point `AISLOP_BIN` at it:
 
 ```bash
 AISLOP_BIN=/path/to/node_modules/.bin/aislop uv run --group dev pytest
 ```
+
+`tests/test_aislop_ruff.py` runs the same aislop and fails when it no
+longer invokes the `ruff` on the PATH after the `tools/python`
+removal: the fallback the action relies on.
 
 Without `AISLOP_BIN` the tests look for the pinned version on the
 `PATH` and skip the golden comparison when they do not find it.
@@ -405,6 +460,10 @@ Without `AISLOP_BIN` the tests look for the pinned version on the
 `package.json` pins the aislop version and `package-lock.json` locks it
 with integrity hashes. Dependabot's `npm` ecosystem watches these files
 and opens a pull request when a new aislop release ships.
+
+The default Ruff follows the `astral-sh/ruff-pre-commit` rev in this
+repository's own `.pre-commit-config.yaml`, so the pre-commit autoupdate that
+bumps the hook also moves the default, and no second pin exists.
 
 `package.json` can also carry npm `overrides`, each setting a floor on
 a transitive dependency with a security fix, so that regenerating the

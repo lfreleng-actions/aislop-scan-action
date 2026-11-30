@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
-"""Tests for the retrying steps of action.yaml.
+"""Tests for the steps of action.yaml that provision aislop's engines.
 
-Two steps do network work: ``Install aislop`` (``npm ci``) and
-``Provision engine binaries`` (``aislop-tools``, which downloads ruff
-and golangci-lint from GitHub release assets). Each test extracts the
-step's script from action.yaml, so it runs the code the action runs,
-and executes it the way the runner does, with stub ``npm`` and
-``aislop-tools`` programs that fail a set number of times. The retry
-waits are set to zero, so the tests do not sleep.
+Three steps do network work: ``Install aislop`` (``npm ci``),
+``Prepare Ruff`` (a Ruff wheel from PyPI) and ``Provision engine
+binaries`` (``aislop-tools``, which downloads golangci-lint from
+GitHub release assets). Each test extracts the step's script from
+action.yaml, so it runs the code the action runs, and executes it the
+way the runner does, with stub ``npm``, ``pip`` and ``aislop-tools``
+programs that fail a set number of times. The retry waits are set to
+zero, so the tests do not sleep.
 """
 
 import re
@@ -19,11 +20,13 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import ruff_version
 
 ROOT = Path(__file__).resolve().parent.parent
 ACTION = ROOT / "action.yaml"
 
 NO_WAIT = {"RETRY_BASE_DELAY": "0", "RETRY_JITTER_PCT": "0"}
+RUFF_STEP = "Prepare Ruff"
 
 
 def step_script(name: str) -> str:
@@ -108,7 +111,9 @@ def step_env_names(name: str) -> set[str]:
     return names
 
 
-@pytest.mark.parametrize("name", ["Install aislop", "Provision engine binaries"])
+@pytest.mark.parametrize(
+    "name", ["Install aislop", RUFF_STEP, "Provision engine binaries"]
+)
 def test_steps_that_source_the_helper_declare_the_action_path(name: str) -> None:
     # The harness above supplies ACTION_PATH, so it would hide a step
     # that forgot to declare it; the runner supplies only what env lists.
@@ -131,10 +136,18 @@ fi
 mkdir -p node_modules/.bin
 printf '#!/bin/sh\\necho 0.20.0\\n' > node_modules/.bin/aislop
 chmod +x node_modules/.bin/aislop
+if [ "${NPM_ENGINE}" = 'true' ]; then
+  engine=node_modules/aislop/tools/python/linux-x64
+  mkdir -p "${engine}"
+  printf '#!/bin/sh\\n' > "${engine}/aislop-python"
+  chmod +x "${engine}/aislop-python"
+fi
 """
 
 
-def run_install(tmp_path: Path, failures: int) -> subprocess.CompletedProcess[str]:
+def run_install(
+    tmp_path: Path, failures: int, engine: bool = False
+) -> subprocess.CompletedProcess[str]:
     state = tmp_path / "state"
     state.mkdir(exist_ok=True)
     write_executable(tmp_path / "stubs" / "npm", NPM_STUB)
@@ -144,6 +157,7 @@ def run_install(tmp_path: Path, failures: int) -> subprocess.CompletedProcess[st
         {
             "STUB_STATE": str(state),
             "NPM_FAILURES": str(failures),
+            "NPM_ENGINE": "true" if engine else "false",
             "VERSION": "0.20.0",
             "LOCKED": "true",
         },
@@ -184,12 +198,26 @@ def test_install_retries_the_unlocked_install_too(tmp_path: Path) -> None:
         {
             "STUB_STATE": str(state),
             "NPM_FAILURES": "2",
+            "NPM_ENGINE": "false",
             "VERSION": "0.20.0",
             "LOCKED": "false",
         },
     )
     assert proc.returncode == 0, proc.stderr
     assert npm_runs(tmp_path) == 3
+
+
+@pytest.mark.parametrize("engine", [True, False], ids=["packaged", "absent"])
+def test_install_removes_the_packaged_python_engine(
+    tmp_path: Path, engine: bool
+) -> None:
+    # aislop 0.23.0 runs this engine for ruff whenever it is executable;
+    # earlier releases ship no such directory, so its absence is fine.
+    proc = run_install(tmp_path, failures=0, engine=engine)
+    assert proc.returncode == 0, proc.stderr
+    workdir = Path(outputs(tmp_path)["workdir"])
+    assert (workdir / "node_modules" / ".bin" / "aislop").exists()
+    assert not (workdir / "node_modules" / "aislop" / "tools" / "python").exists()
 
 
 # --- Provision engine binaries ------------------------------------------
@@ -203,7 +231,7 @@ echo "${runs}" > "${state}"
 if [ "${runs}" -ge "${TOOLS_WORK_FROM}" ]; then
   bin="${WORKDIR}/node_modules/aislop/tools/bin"
   mkdir -p "${bin}"
-  for tool in ruff golangci-lint; do
+  for tool in ${TOOLS_DELIVER}; do
     printf '#!/bin/sh\\n' > "${bin}/${tool}"
     chmod +x "${bin}/${tool}"
   done
@@ -213,12 +241,22 @@ exit "${TOOLS_EXIT}"
 
 
 def run_engines(
-    tmp_path: Path, work_from: int, require: str = "true", exit_code: int = 1
+    tmp_path: Path,
+    work_from: int,
+    require: str = "true",
+    exit_code: int = 1,
+    prepared: bool = True,
+    deliver: str = "golangci-lint",
 ) -> subprocess.CompletedProcess[str]:
+    """Run the engine step; aislop-tools delivers ``deliver`` from run
+    ``work_from`` on, and the Ruff step's binary exists if ``prepared``."""
     state = tmp_path / "state"
     state.mkdir(exist_ok=True)
     workdir = tmp_path / "work"
     write_executable(workdir / "node_modules" / ".bin" / "aislop-tools", TOOLS_STUB)
+    ruff_bin = workdir / "ruff-bin"
+    if prepared:
+        write_executable(ruff_bin / "ruff", "#!/bin/sh\n")
     return run_step(
         tmp_path,
         "Provision engine binaries",
@@ -228,6 +266,8 @@ def run_engines(
             "REQUIRE": require,
             "TOOLS_WORK_FROM": str(work_from),
             "TOOLS_EXIT": str(exit_code),
+            "TOOLS_DELIVER": deliver,
+            "RUFF_BIN_DIR": str(ruff_bin),
             "AISLOP_NO_TELEMETRY": "1",
         },
     )
@@ -248,8 +288,8 @@ def test_a_nonzero_exit_with_both_binaries_present_is_not_retried(
     tmp_path: Path,
 ) -> None:
     # aislop-tools exits non-zero when an optional .NET analyzer fails to
-    # download even though ruff and golangci-lint installed: the outcome,
-    # not the exit status, decides.
+    # download even though golangci-lint installed: the outcome, not the
+    # exit status, decides.
     proc = run_engines(tmp_path, work_from=1, exit_code=1)
     assert proc.returncode == 0, proc.stderr
     assert tools_runs(tmp_path) == 1
@@ -284,29 +324,44 @@ def test_engines_give_up_after_four_retries_and_warn_when_optional(
 
 
 def test_engines_report_only_the_languages_actually_missing(tmp_path: Path) -> None:
-    # Only ruff arrives: the note names golangci-lint and Go, not Python.
-    state = tmp_path / "state"
-    state.mkdir()
-    workdir = tmp_path / "work"
-    stub = TOOLS_STUB.replace("golangci-lint ", "").replace(
-        "ruff golangci-lint", "ruff"
-    )
-    write_executable(workdir / "node_modules" / ".bin" / "aislop-tools", stub)
-    proc = run_step(
-        tmp_path,
-        "Provision engine binaries",
-        {
-            "STUB_STATE": str(state),
-            "WORKDIR": str(workdir),
-            "REQUIRE": "false",
-            "TOOLS_WORK_FROM": "1",
-            "TOOLS_EXIT": "0",
-            "AISLOP_NO_TELEMETRY": "1",
-        },
-    )
+    # Only the prepared ruff is present: the note names golangci-lint
+    # and Go, not Python.
+    proc = run_engines(tmp_path, work_from=1, require="false", deliver="")
     assert proc.returncode == 0, proc.stderr
     assert "missing: golangci-lint. Go findings" in proc.stdout
     assert "Python" not in proc.stdout.split("missing:")[1]
+
+
+def test_engines_are_ready_with_the_prepared_ruff_and_golangci_lint(
+    tmp_path: Path,
+) -> None:
+    proc = run_engines(tmp_path, work_from=1, exit_code=0)
+    assert proc.returncode == 0, proc.stderr
+    assert "engine binary ready: ruff (Python, prepared)" in proc.stdout
+    assert "engine binary ready: golangci-lint (Go, bundled)" in proc.stdout
+    assert outputs(tmp_path)["ready"] == "true"
+
+
+def test_engines_retry_aislop_tools_for_golangci_lint_alone(
+    tmp_path: Path,
+) -> None:
+    # From 0.23.0 aislop-tools never delivers ruff, and a ruff it or the
+    # runner supplies is not the prepared one. Waiting for it would
+    # spend every retry; only golangci-lint decides, and the missing
+    # prepared ruff is reported.
+    write_executable(tmp_path / "stubs" / "ruff", "#!/bin/sh\n")
+    proc = run_engines(
+        tmp_path,
+        work_from=1,
+        require="false",
+        exit_code=0,
+        prepared=False,
+        deliver="ruff golangci-lint",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert tools_runs(tmp_path) == 1
+    assert "missing: ruff. Python findings" in proc.stdout
+    assert outputs(tmp_path)["ready"] == "false"
 
 
 RUFF_INSTALLER_STUB = """\
@@ -329,37 +384,71 @@ chmod +x "${0%/*}/ruff"
 """
 
 
+LOCK_RUFF = 'name = "ruff"\nversion = "0.17.5"'
+LOCK_OTHER = 'name = "other"\nversion = "1.2.3"'
+# The action's default: its own ruff-pre-commit rev, whatever that is.
+DEFAULT = "default"
+
+
+def ruff_hooks(rev: str) -> str:
+    return (
+        "repos:\n"
+        "  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
+        f"    rev: {rev}\n"
+        "    hooks:\n"
+        "      - id: ruff\n"
+    )
+
+
+def default_ruff() -> str:
+    return ruff_version.precommit_pin(ROOT / ".pre-commit-config.yaml")
+
+
 @pytest.mark.parametrize(
-    ("requested", "lock", "groups", "wanted"),
+    ("requested", "lock", "groups", "hooks", "wanted"),
     [
         (
             "0.17.6",
-            'name = "ruff"\nversion = "0.17.5"',
+            LOCK_RUFF,
             """dev = ['ruff==0.17.4; python_version >= "3.10"']""",
+            ruff_hooks("v0.17.2"),
             "0.17.6",
         ),
         (
             "auto",
-            'name = "ruff"\nversion = "0.17.5"',
+            LOCK_RUFF,
             """dev = ['ruff==0.17.4; python_version >= "3.10"']""",
+            ruff_hooks("v0.17.2"),
             "0.17.5",
         ),
         (
             "auto",
-            'name = "other"\nversion = "1.2.3"',
+            LOCK_OTHER,
             'dev = ["Ruff == 0.17.4"]',
+            ruff_hooks("v0.17.2"),
             "0.17.4",
-        ),
-        (
-            "auto",
-            'name = "other"\nversion = "1.2.3"',
-            """dev = ['ruff>=0.17.4; python_version >= "3.10"']""",
-            "",
         ),
         pytest.param(
             "auto",
-            'name = "other"\nversion = "1.2.3"',
+            LOCK_OTHER,
+            """dev = ['ruff>=0.17.4; python_version >= "3.10"']""",
+            ruff_hooks("v0.17.2"),
+            "0.17.2",
+            id="auto-pre-commit",
+        ),
+        pytest.param(
+            "auto",
+            LOCK_OTHER,
+            """dev = ['ruff>=0.17.4; python_version >= "3.10"']""",
+            "",
+            DEFAULT,
+            id="auto-default",
+        ),
+        pytest.param(
+            "auto",
+            LOCK_OTHER,
             """dev = ['ruff==0.17.6; python_version >= "3.10"']""",
+            "",
             None,
             id="marker-pin-without-ruff-lock",
         ),
@@ -369,39 +458,56 @@ chmod +x "${0%/*}/ruff"
             """dev = ["ruff==0.17.4"]
 lint = ['Ruff ( == 0.17.4 ) ; sys_platform == "linux"']
 """,
+            "",
             None,
             id="plain-and-marker-pins",
         ),
-        ("", 'name = "ruff"\nversion = "0.17.5"', "", ""),
-        ("ruff @ https://example.invalid", "", "", None),
+        pytest.param("", LOCK_RUFF, "", "", "0.17.5", id="empty-lock"),
+        pytest.param("", LOCK_OTHER, "", "", DEFAULT, id="empty-default"),
+        pytest.param(
+            "",
+            LOCK_OTHER,
+            """dev = ['ruff==0.17.6; python_version >= "3.10"']""",
+            ruff_hooks("v0.17.2"),
+            "0.17.2",
+            id="empty-skips-a-marker-pin",
+        ),
+        ("ruff @ https://example.invalid", "", "", "", None),
         (
             "auto",
-            'name = "ruff"\nversion = "0.17.5"\n[[package]]\n'
-            'name = "ruff"\nversion = "0.17.6"',
+            LOCK_RUFF + '\n[[package]]\nname = "ruff"\nversion = "0.17.6"',
             'dev = ["ruff==0.17.4"]',
+            "",
             None,
         ),
-        ("0.17.5", "", "", None),
+        ("0.17.5", "", "", "", None),
     ],
 )
 def test_prepare_ruff(
-    tmp_path: Path, requested: str, lock: str, groups: str, wanted: str | None
+    tmp_path: Path,
+    requested: str,
+    lock: str,
+    groups: str,
+    hooks: str,
+    wanted: str | None,
 ) -> None:
     project = tmp_path / "nested project"
     project.mkdir()
     (project / "uv.lock").write_text(f"[[package]]\n{lock}\n")
     (project / "pyproject.toml").write_text(f"[dependency-groups]\n{groups}\n")
-    # A pin in the parent must not override inputs from working-directory.
+    (project / ".pre-commit-config.yaml").write_text(hooks)
+    # Pins in the parent must not override inputs from working-directory.
     (tmp_path / "uv.lock").write_text(
         '[[package]]\nname = "ruff"\nversion = "0.17.3"\n'
     )
+    (tmp_path / ".pre-commit-config.yaml").write_text(ruff_hooks("v0.17.3"))
     install = tmp_path / "install"
     install.mkdir()
     installer = tmp_path / "stubs" / "installer"
     write_executable(installer, RUFF_INSTALLER_STUB)
     proc = run_step(
         tmp_path,
-        "Prepare project Ruff",
+        RUFF_STEP,
         {
             "RUFF_VERSION": requested,
             "SCAN_DIR": str(project),
@@ -414,6 +520,8 @@ def test_prepare_ruff(
     assert (proc.returncode == 0) == (wanted is not None), proc.stderr
     ruff_bin = outputs(tmp_path).get("bin", "")
     if wanted:
+        if wanted == DEFAULT:
+            wanted = default_ruff()
         assert Path(ruff_bin).is_relative_to(install)
         assert sorted(path.name for path in Path(ruff_bin).iterdir()) == ["ruff"]
         pip_args = (install / "pip-args").read_text().splitlines()
@@ -422,7 +530,7 @@ def test_prepare_ruff(
         assert "--only-binary=:all:" in pip_args
     else:
         assert not ruff_bin
-        if requested == "auto" and wanted is None:
+        if requested == "auto":
             assert "set ruff-version" in proc.stderr
             assert not (install / "pip-args").exists()
 
@@ -439,17 +547,28 @@ echo '{"cliVersion": "0.22.1", "score": 100, "diagnostics": []}'
 """
 
 
-def test_scan_uses_the_prepared_ruff(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("requested", "wanted"),
+    [
+        ("0.17.5", "0.17.5"),
+        ("auto", "0.17.4"),
+        pytest.param("", "0.17.4", id="empty"),
+    ],
+)
+def test_scan_uses_the_prepared_ruff(
+    tmp_path: Path, requested: str, wanted: str
+) -> None:
     project = tmp_path / "project"
     project.mkdir()
+    (project / "uv.lock").write_text('[[package]]\nname = "ruff"\nversion = "0.17.4"\n')
     install = tmp_path / "install"
     install.mkdir()
     write_executable(tmp_path / "stubs" / "installer", RUFF_INSTALLER_STUB)
     prepared = run_step(
         tmp_path,
-        "Prepare project Ruff",
+        RUFF_STEP,
         {
-            "RUFF_VERSION": "0.17.6",
+            "RUFF_VERSION": requested,
             "SCAN_DIR": str(project),
             "INSTALL_DIR": str(install),
             "PYTHON": str(tmp_path / "stubs" / "installer"),
@@ -458,6 +577,7 @@ def test_scan_uses_the_prepared_ruff(tmp_path: Path) -> None:
         },
     )
     assert prepared.returncode == 0, prepared.stderr
+    assert (install / "pip-args").read_text().splitlines()[-1] == f"ruff=={wanted}"
     ruff_bin = outputs(tmp_path)["bin"]
 
     # Both a system ruff on the PATH and a bundled one are present, so

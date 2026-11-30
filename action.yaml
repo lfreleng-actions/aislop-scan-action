@@ -9,10 +9,14 @@
 # package-lock.json (both via ${{ github.action_path }}; the runner
 # checks this action out at the pinned ref for the caller), so the
 # integrity hashes in the lock file verify the npm download. It then
-# provisions the engine binaries aislop shells out to, because 0.14.0
-# dropped the package postinstall hook that used to fetch them and a
-# scan without them silently under-reports. Downloads retry transient
-# failures (four retries, 180 seconds; see scripts/retry.sh).
+# provisions the engine binaries aislop shells out to, because a scan
+# without them silently under-reports: a real Ruff, at the version the
+# project pins or else at the action's own ruff-pre-commit rev, in
+# place of the subset engine aislop 0.23.0 started packaging (which the
+# action removes), and golangci-lint, which aislop-tools downloads
+# since 0.14.0 dropped the package postinstall hook that fetched it.
+# Downloads retry transient failures (four retries, 180 seconds; see
+# scripts/retry.sh).
 # A single scan writes a JSON report, the bundled converter derives the
 # SARIF file from it, the bundled parser renders a step summary, and the
 # action publishes the SARIF to code scanning on request.
@@ -58,9 +62,13 @@ inputs:
     default: ''
   ruff-version:
     description: >-
-      Install an exact Ruff version (X.Y.Z) or set 'auto' to read a pin
-      from uv.lock or pyproject.toml dependency groups in the scan root.
-      Empty keeps aislop's default Ruff resolution.
+      Ruff version for the scan, installed from PyPI for every run.
+      An exact version (X.Y.Z) selects it. Empty (the default) and
+      'auto' read the scan root's uv.lock, then exact ruff==X.Y.Z pins
+      in pyproject.toml dependency groups, then its
+      .pre-commit-config.yaml astral-sh/ruff-pre-commit rev, and fall
+      back to the action's own ruff-pre-commit rev. 'auto' stops on a
+      conflicting or unreadable source; empty warns and moves on.
     required: false
     default: ''
   extra-args:
@@ -85,7 +93,8 @@ inputs:
       cannot be provisioned: 'true' or 'false'. Without them aislop
       reports no Python or Go findings yet still returns a score, so
       the default fails rather than publish a silently partial scan.
-      Set 'false' to accept reduced coverage with a warning.
+      Set 'false' to accept a missing golangci-lint with a warning; a
+      failed Ruff install fails the scan either way.
     required: false
     default: 'true'
   summary-repository:
@@ -123,10 +132,11 @@ outputs:
     value: ${{ steps.scan.outputs.exit-code }}
   engines-ready:
     description: >-
-      'true' when both required engine binaries (ruff, golangci-lint)
-      are present, 'false' when one is missing and require-engines
-      allowed the scan to continue with reduced coverage. Does not
-      cover the optional .NET analyzers.
+      'true' when both required engine binaries are present: the Ruff
+      the action prepared, and golangci-lint from aislop-tools or the
+      runner. 'false' when one is missing and require-engines allowed
+      the scan to continue with reduced coverage. Does not cover the
+      optional .NET analyzers.
     value: ${{ steps.engines.outputs.ready }}
   coverage-degraded:
     description: >-
@@ -219,6 +229,21 @@ runs:
         fi
         echo "aislop=${bin}" >> "$GITHUB_OUTPUT"
         "${bin}" -V
+        # aislop 0.23.0 added a packaged Python engine and runs it for
+        # ruff whenever it is executable, ahead of a project venv and
+        # the PATH. It implements a subset of Ruff's rules, leaves the
+        # rest unchecked and lowers the score for them, and aislop
+        # offers no supported way to select an external Ruff. Removing
+        # it restores aislop's own fallback order (a trusted .venv or
+        # venv in the scan root, then the PATH, then tools/bin), which
+        # the next steps rely on to run the resolved Ruff. Releases
+        # before 0.23.0 ship no such directory.
+        engine="${work}/node_modules/aislop/tools/python"
+        rm -rf "${engine}"
+        if [ -e "${engine}" ]; then
+          echo "error: could not remove aislop's Python engine: ${engine}" >&2
+          exit 1
+        fi
 
     # Use a fixed interpreter for the bundled scripts without changing the
     # caller's Python environment or reading its .python-version file.
@@ -230,7 +255,7 @@ runs:
         python-version: '3.12'
         update-environment: false
 
-    - name: 'Prepare project Ruff'
+    - name: 'Prepare Ruff'
       id: 'ruff'
       shell: 'bash'
       env:
@@ -241,15 +266,13 @@ runs:
         SCAN_DIR: ${{ inputs.working-directory }}
       run: | # zizmor: ignore[adhoc-packages]
         set -euo pipefail
-        if [ -z "${RUFF_VERSION}" ]; then
-          exit 0
-        fi
+        # Every scan runs a real Ruff at a resolved version: the input,
+        # the scan root's uv.lock, pyproject.toml dependency groups or
+        # ruff-pre-commit rev, then the action's own ruff-pre-commit
+        # rev. The script logs the version and its source.
         version="$("${PYTHON}" -I "${ACTION_PATH}/scripts/ruff_version.py" \
-          -- "${RUFF_VERSION}" "${SCAN_DIR}")"
-        if [ -z "${version}" ]; then
-          echo 'No exact project Ruff pin found; using normal aislop resolution'
-          exit 0
-        fi
+          -- "${RUFF_VERSION}" "${SCAN_DIR}" \
+          "${ACTION_PATH}/.pre-commit-config.yaml")"
         # Install only the validated pin from PyPI, not the project's
         # dependencies, index configuration, or build scripts.
         # shellcheck source=scripts/retry.sh
@@ -287,27 +310,26 @@ runs:
             exit 1
             ;;
         esac
-        if [ -n "${RUFF_BIN_DIR}" ]; then
-          export PATH="${RUFF_BIN_DIR}:${PATH}"
-        fi
         # aislop delegates its Python engines to ruff and its Go engines
-        # to golangci-lint. Releases before 0.14.0 fetched both from a
-        # package postinstall hook; 0.14.0 dropped that hook and moved
-        # the work into an explicit aislop-tools entry point, so a bare
-        # `npm ci` now leaves both binaries absent. aislop then reports
-        # zero findings for those languages while still emitting a
-        # score, which reads as a clean repository rather than an
-        # incomplete scan.
+        # to golangci-lint, and reports zero findings for a language
+        # whose binary is absent while still emitting a score, which
+        # reads as a clean repository rather than an incomplete scan.
+        # Ruff is the one the previous step prepared: from 0.23.0 the
+        # npm package no longer downloads it, and the action removes
+        # the packaged Python engine that replaced it. golangci-lint
+        # comes from the aislop-tools entry point (0.14.0 moved it
+        # there from a package postinstall hook), or from the runner.
         tools="${WORKDIR}/node_modules/.bin/aislop-tools"
         engine_bin="${WORKDIR}/node_modules/aislop/tools/bin"
         # shellcheck source=scripts/retry.sh
         . "${ACTION_PATH}/scripts/retry.sh"
-        # A system installation counts: aislop resolves ruff and
-        # golangci-lint from the PATH as well as from its bundled
-        # copies, so a runner that preinstalls them has full coverage
-        # even when the download failed.
-        engine_present() {
-          [ -x "${engine_bin}/$1" ] || command -v "$1" > /dev/null 2>&1
+        # A system installation counts: aislop resolves golangci-lint
+        # from the PATH as well as from its bundled copy, so a runner
+        # that preinstalls it has full coverage even when the download
+        # failed.
+        golangci_present() {
+          [ -x "${engine_bin}/golangci-lint" ] \
+            || command -v golangci-lint > /dev/null 2>&1
         }
         # One provisioning attempt, judged by outcome. The installer
         # downloads from GitHub release assets and gives up after three
@@ -326,51 +348,52 @@ runs:
           fi
           # aislop-tools exits non-zero when ANY bundled tool fails,
           # including the optional .NET analyzers it pulls from
-          # api.nuget.org, even when ruff and golangci-lint installed
-          # cleanly. Its exit code cannot separate a partial failure
-          # from a total one, so record it and verify by outcome.
+          # api.nuget.org, even when golangci-lint installed cleanly.
+          # Its exit code cannot separate a partial failure from a
+          # total one, so record it and verify by outcome.
           local rc=0
           (cd "${WORKDIR}" && "${tools}") || rc=$?
           if [ "${rc}" -ne 0 ]; then
             echo "aislop-tools exit code: ${rc};" \
-                 'verifying the required binaries by outcome'
+                 'verifying golangci-lint by outcome'
           fi
-          engine_present ruff && engine_present golangci-lint
+          golangci_present
         }
-        # Retry until both binaries are present (four retries, 180
+        # Retry until golangci-lint is present (four retries, 180
         # seconds). Whatever is still missing afterwards takes the
         # report-and-decide path below.
         retry_command 'aislop-tools' provision_engines || true
         missing=''
         langs=''
-        for tool in ruff golangci-lint; do
-          case "${tool}" in
-            ruff) lang='Python' ;;
-            *) lang='Go' ;;
-          esac
-          if [ "${tool}" = ruff ] && [ -n "${RUFF_BIN_DIR}" ] \
-             && [ -x "${RUFF_BIN_DIR}/ruff" ]; then
-            echo 'engine binary ready: ruff (Python, project pin)'
-          elif [ -x "${engine_bin}/${tool}" ]; then
-            echo "engine binary ready: ${tool} (${lang}, bundled)"
-          elif command -v "${tool}" > /dev/null 2>&1; then
-            echo "engine binary ready: ${tool} (${lang}, system)"
-          else
-            missing="${missing:+${missing}, }${tool}"
-            langs="${langs:+${langs} and }${lang}"
-          fi
-        done
+        hint=''
+        if [ -n "${RUFF_BIN_DIR}" ] && [ -x "${RUFF_BIN_DIR}/ruff" ]; then
+          echo 'engine binary ready: ruff (Python, prepared)'
+        else
+          missing='ruff'
+          langs='Python'
+          hint='pypi.org and files.pythonhosted.org'
+        fi
+        if [ -x "${engine_bin}/golangci-lint" ]; then
+          echo 'engine binary ready: golangci-lint (Go, bundled)'
+        elif command -v golangci-lint > /dev/null 2>&1; then
+          echo 'engine binary ready: golangci-lint (Go, system)'
+        else
+          missing="${missing:+${missing}, }golangci-lint"
+          langs="${langs:+${langs} and }Go"
+          hint="${hint:+${hint}, }github.com and"
+          hint="${hint} release-assets.githubusercontent.com"
+        fi
         if [ -z "${missing}" ]; then
           echo 'ready=true' >> "$GITHUB_OUTPUT"
           exit 0
         fi
         echo 'ready=false' >> "$GITHUB_OUTPUT"
         # Name only the languages the missing binaries actually cover:
-        # a failed ruff download leaves the Go engines intact.
+        # a failed golangci-lint download leaves the Python engines
+        # intact.
         note="aislop engine binaries missing: ${missing}. ${langs}"
         note="${note} findings will be under-reported and the score"
-        note="${note} inflated. Allow egress to github.com and"
-        note="${note} release-assets.githubusercontent.com, install the"
+        note="${note} inflated. Allow egress to ${hint}, install the"
         note="${note} tools on the runner, or set require-engines:"
         note="${note} 'false' to accept the gap."
         if [ "${REQUIRE}" = 'false' ]; then
