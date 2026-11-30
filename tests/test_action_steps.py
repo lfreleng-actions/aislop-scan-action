@@ -67,6 +67,7 @@ def run_step(
         "RUNNER_TEMP": str(tmp_path),
         "ACTION_PATH": str(ROOT),
         "RUFF_BIN_DIR": "",
+        "RUFF_SWITCH": "",
         **NO_WAIT,
         **env,
     }
@@ -224,7 +225,6 @@ def test_install_retries_the_unlocked_install_too(tmp_path: Path) -> None:
     assert npm_runs(tmp_path) == 3
 
 
-@pytest.mark.xfail(strict=True, reason="ruff-switch output not yet reported")
 def test_install_keeps_the_packaged_engine_when_aislop_has_the_switch(
     tmp_path: Path,
 ) -> None:
@@ -238,7 +238,6 @@ def test_install_keeps_the_packaged_engine_when_aislop_has_the_switch(
     assert result["ruff-switch"] == "true"
 
 
-@pytest.mark.xfail(strict=True, reason="ruff-switch output not yet reported")
 @pytest.mark.parametrize(
     ("engine", "help_exit"),
     [(True, 0), (False, 0), (True, 1)],
@@ -665,7 +664,6 @@ echo '{"cliVersion": "0.24.0", "score": 100, "diagnostics": []}'
         pytest.param(
             "true",
             ["ci", "--changes", "--base", "origin/main", "--ruff", "project"],
-            marks=pytest.mark.xfail(strict=True, reason="--ruff not yet passed"),
             id="with-switch",
         ),
         pytest.param(
@@ -698,7 +696,6 @@ def test_scan_selects_project_ruff_with_the_switch(
     assert log.read_text().splitlines() == wanted
 
 
-@pytest.mark.xfail(strict=True, reason="--ruff not yet rejected")
 @pytest.mark.parametrize("switch", ["true", "false"])
 @pytest.mark.parametrize(
     ("extra_args", "named"),

@@ -131,9 +131,10 @@ than blame the pull request (see [Scan coverage](#scan-coverage)):
    retries a transient registry failure (see
    [Download resilience](#download-resilience)).
 3. The action provisions the engine binaries aislop shells out to.
-   It removes the partial Python engine aislop packages, resolves a
-   Ruff version (the project's own pin, else the action's default)
-   and installs that Ruff from PyPI, then fetches `golangci-lint`
+   It resolves a Ruff version (the project's own pin, else the
+   action's default), installs that Ruff from PyPI, and has aislop
+   run it with `--ruff project` in place of the partial Python engine
+   aislop packages, then fetches `golangci-lint`
    for Go with the bundled `aislop-tools` installer. Without these
    binaries those engines report nothing, inflating the score. See
    [Engine binaries](#engine-binaries).
@@ -174,11 +175,26 @@ From 0.23.0 the npm package ships its own Python engine under
 the PATH. It implements a subset of Ruff's rules: with a common
 selection such as `["E", "W", "F", "I", "B", "C4", "UP"]` it leaves
 the rest unchecked and reports a repository-level
-`ruff/unsupported-rules` warning that lowers the score. aislop offers no
-supported way to select an external Ruff, so the action deletes
-`tools/python` from its own temporary install (a no-op before 0.23.0).
-aislop then resolves `ruff` as it did through 0.22.x: a trusted
-`.venv` or `venv` in the scan root, then the PATH, then `tools/bin`.
+`ruff/unsupported-rules` diagnostic (a warning that lowers the score
+in 0.23.x, an `info` notice with no score impact from 0.24.0). From
+0.24.0, `aislop ci --ruff project` runs Ruff from a trusted `.venv` or
+`venv` in the scan root, then from the PATH, and never falls back to
+the packaged engine; the flag overrides a project's `lint.ruff`
+setting. The install step checks whether the installed CLI's
+`ci --help` mentions `--ruff`:
+
+- **With the switch** (0.24.0 and later), the action leaves
+  `tools/python` in place and passes `--ruff project` to the scan.
+- **Without it** (an `aislop-version` below 0.24.0, or a CLI whose
+  help the action cannot read), the action deletes `tools/python` from
+  its own temporary install (a no-op before 0.23.0) and passes no
+  `--ruff`, which those releases reject. aislop then resolves `ruff`
+  as it did through 0.22.x: a trusted `.venv` or `venv` in the scan
+  root, then the PATH, then `tools/bin`.
+
+Either way the action selects the Ruff engine itself and scans with the
+Ruff it prepared: `extra-args` rejects `--ruff` and `--ruff=*` with an
+error naming the argument.
 
 aislop runs Ruff with no rule or configuration flags, so a scan applies
 the project's own Ruff configuration; the Ruff version alone can differ
@@ -349,7 +365,7 @@ then re-run.
 | `working-directory`  | `.`       | Path within the workspace to scan.                                                                |
 | `aislop-version`     | `""`      | Override the bundled pin (for example `0.16.0`). Bypasses the bundled lock file.                  |
 | `ruff-version`       | `""`      | Exact Ruff version, or `auto` (strict) or empty (lenient) to resolve the project's pin.           |
-| `extra-args`         | `""`      | Extra raw arguments appended to the aislop call; the action rejects `--sarif` and `--format`.     |
+| `extra-args`         | `""`      | Raw arguments appended to the aislop call; the action rejects `--sarif`, `--format` and `--ruff`. |
 | `annotate`           | `'true'`  | Emit inline annotations for the top findings: `'true'` or `'false'`.                              |
 | `upload-sarif`       | `'false'` | Publish SARIF to code scanning from the action: `'true'` or `'false'`.                            |
 | `require-engines`    | `'true'`  | Fail when `ruff` or `golangci-lint` go missing; `'false'` warns about `golangci-lint` and scans.  |
