@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
-"""Guard the Ruff fallback the action relies on, against the real aislop.
+"""Guard aislop's ``--ruff project`` switch the action relies on.
 
-aislop 0.23.0 started packaging a Python engine under
-``tools/python`` that it runs for ``ruff`` ahead of everything else.
-The action removes that directory and relies on aislop then resolving
-``ruff`` from the PATH, where it puts the Ruff it prepared. aislop
-offers no supported way to select an external Ruff, so this test scans
-a small Python tree with the pinned aislop, prepared as the action
-prepares it, and a recording ``ruff`` stub first on the PATH. When a
-future aislop drops that fallback, this fails rather than the action
-silently scanning with something else.
+aislop 0.23.0 started packaging a Python engine under ``tools/python``
+that implements a subset of Ruff's rules. From 0.24.0 the action
+leaves it in place and scans with ``--ruff project``, which runs Ruff
+from a trusted project venv or the PATH, where the action puts the
+Ruff it prepared. This test scans a small Python tree with the pinned
+aislop, prepared as the action prepares it, and a recording ``ruff``
+stub first on the PATH. When a future aislop stops honouring the
+switch, this fails rather than the action silently scanning with
+something else.
 """
 
 import json
@@ -37,10 +37,10 @@ select = ["E", "W", "F", "I", "B", "C4", "UP"]
 def test_aislop_runs_the_ruff_on_the_path(aislop: str, tmp_path: Path) -> None:
     package = Path(os.path.realpath(aislop)).parents[1]
     assert (package / "package.json").is_file(), f"no aislop package at {package}"
+    # The switch must reach the Ruff on the PATH with the packaged
+    # engine still in place, as the action leaves it.
     engine = package / "tools" / "python"
-    assert not engine.exists(), (
-        f"remove {engine} first, as action.yaml and testing.yaml do"
-    )
+    assert engine.is_dir(), f"{engine} is missing; prepare aislop as testing.yaml does"
 
     stubs = tmp_path / "stubs"
     stubs.mkdir()
@@ -60,7 +60,7 @@ def test_aislop_runs_the_ruff_on_the_path(aislop: str, tmp_path: Path) -> None:
         "RUFF_LOG": str(log),
     }
     out = subprocess.run(  # noqa: S603
-        [aislop, "ci", "--format", "json"],
+        [aislop, "ci", "--ruff", "project", "--format", "json"],
         cwd=tree,
         env=env,
         capture_output=True,

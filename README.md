@@ -451,22 +451,24 @@ list, a diagnostic without `rule`, `filePath` or `message`) fails the
 scan step, and no partial SARIF file remains.
 
 `tests/test_aislop_sarif.py` scans the fixture trees under
-`tests/fixtures/` with the pinned aislop in both formats and requires
-the converted SARIF to equal aislop's own. The testing workflow runs it
+`tests/fixtures/` with the pinned aislop in both formats, passing
+`--ruff project` as the action does, and requires the converted SARIF
+to equal aislop's own. The testing workflow runs it
 on every pull request, so an aislop bump that changes its SARIF fails
 there rather than drifting. To run it locally, prepare the pinned
-aislop as the testing workflow does: install it with `npm ci`, delete
-its `node_modules/aislop/tools/python` directory, run `aislop-tools`,
-and put the Ruff version `scripts/ruff_version.py` resolves for this
-repository on the PATH. Then point `AISLOP_BIN` at it:
+aislop as the testing workflow does: install it with `npm ci`, leaving
+its packaged Python engine in place, run `aislop-tools`, and put the
+Ruff version `scripts/ruff_version.py` resolves for this repository on
+the PATH. Then point `AISLOP_BIN` at it:
 
 ```bash
 AISLOP_BIN=/path/to/node_modules/.bin/aislop uv run --group dev pytest
 ```
 
-`tests/test_aislop_ruff.py` runs the same aislop and fails when it no
-longer invokes the `ruff` on the PATH after the `tools/python`
-removal: the fallback the action relies on.
+`tests/test_aislop_ruff.py` runs the same aislop with `--ruff project`
+and fails when it no longer invokes the `ruff` on the PATH, or reports
+`ruff/unsupported-rules`, with the packaged engine in place: the switch
+the action relies on.
 
 Without `AISLOP_BIN` the tests look for the pinned version on the
 `PATH` and skip the golden comparison when they do not find it.

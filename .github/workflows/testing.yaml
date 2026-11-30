@@ -7,8 +7,8 @@
 # changed files against the base branch; pushes and manual runs scan
 # the full repository. A second job runs the unit tests, including the
 # golden comparison of the SARIF converter against the pinned aislop
-# and the guard on the Ruff fallback the action relies on, with aislop
-# and Ruff prepared as the action prepares them.
+# and the guard on the --ruff project switch the action relies on, with
+# aislop and Ruff prepared as the action prepares them.
 name: "Test GitHub Action 🧪"
 
 # yamllint disable-line rule:truthy
@@ -185,12 +185,12 @@ jobs:
           persist-credentials: false
 
       # Prepare aislop as action.yaml does: npm ci against the bundled
-      # lock file, remove the packaged Python engine, fetch
+      # lock file, leaving the packaged Python engine in place, fetch
       # golangci-lint, and put the Ruff the action would resolve for
       # this repository on the PATH. The golden test compares against
       # this pinned version, so a Dependabot bump that changes aislop's
       # SARIF fails here, and the Ruff guard fails when aislop stops
-      # running the Ruff on the PATH.
+      # running the Ruff on the PATH under --ruff project.
       - name: "Install pinned aislop"
         shell: "bash"
         run: |
@@ -200,9 +200,6 @@ jobs:
           mkdir -p "${work}"
           cp package.json package-lock.json "${work}/"
           (cd "${work}" && npm ci --no-audit --no-fund --loglevel=error)
-          engine="${work}/node_modules/aislop/tools/python"
-          rm -rf "${engine}"
-          test ! -e "${engine}"
           # aislop-tools also fails on the optional .NET analyzers; the
           # check below and the fixture-coverage test judge the result.
           (cd "${work}" && node_modules/.bin/aislop-tools) || true
