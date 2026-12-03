@@ -11,6 +11,7 @@
     "aislop": "0.24.0"
   },
   "overrides": {
-    "ip-address": "^10.5.1"
+    "ip-address": "^10.5.1",
+    "tar": "^8.0.2"
   }
 }
