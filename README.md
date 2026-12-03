@@ -486,8 +486,13 @@ bumps the hook also moves the default, and no second pin exists.
 `package.json` can also carry npm `overrides`, each setting a floor on
 a transitive dependency with a security fix, so that regenerating the
 lock file cannot resolve below the patched release. Each floor stays
-within the major version its parent accepts. Drop an override once
-every parent requires a patched version itself.
+within the major version its parent accepts, except where no release
+in that major carries the fix. The `tar` override is that exception:
+aislop requires `tar@^7`, no 7.x release fixes its advisories, so the
+override moves it to 8.x, and aislop's one use of it, `tar.x()` in its
+tool installer, still works there. Drop an override once every parent
+requires a patched version itself; drop the `tar` one once an aislop
+release depends on `tar@^8`.
 
 The update flow:
 
