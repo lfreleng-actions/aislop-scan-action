@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The Linux Foundation
+
+// Run the aislop CLI this repository pins in package.json.
+//
+// pre-commit and prek install this repository as a Node package, which
+// links this file as `aislop-pinned`; aislop itself arrives as the
+// package's dependency, so the hook runs the version the action runs.
+// The file has no extension so that aislop does not count this
+// repository as a JavaScript project.
+
+"use strict";
+
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+
+let root = path.dirname(require.resolve("aislop"));
+while (!fs.existsSync(path.join(root, "package.json"))) {
+  root = path.dirname(root);
+}
+const manifest = JSON.parse(
+  fs.readFileSync(path.join(root, "package.json"), "utf8"),
+);
+const cli = path.join(root, manifest.bin.aislop);
+
+// aislop reports usage to a third-party analytics host unless told not
+// to; a lint hook has no use for that, whatever the caller's
+// environment holds.
+const env = { ...process.env, AISLOP_NO_TELEMETRY: "1" };
+
+// aislop lints Go with golangci-lint, from its own tools/bin or the
+// PATH, and with neither it skips those checks yet still passes. The
+// package ships no copy; aislop-tools downloads one, as the action's
+// engine step does, and leaves it in the hook's environment for later
+// runs. That installer also exits non-zero when an optional analyzer
+// fails, so the outcome decides rather than its status. On Windows
+// both aislop and its installer name the binary golangci-lint.exe.
+const engine =
+  process.platform === "win32" ? "golangci-lint.exe" : "golangci-lint";
+const isExecutable = (file) => {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+const golangciPresent = () =>
+  isExecutable(path.join(root, "tools", "bin", engine)) ||
+  (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .some((dir) => dir !== "" && isExecutable(path.join(dir, engine)));
+
+if (!golangciPresent()) {
+  const tools = manifest.bin["aislop-tools"];
+  if (tools) {
+    spawnSync(process.execPath, [path.join(root, tools)], {
+      stdio: ["ignore", 2, 2],
+      env,
+    });
+  }
+  if (!golangciPresent()) {
+    console.error(
+      "aislop-pinned: golangci-lint is missing and could not be installed," +
+        " so aislop would skip its Go checks. Allow access to github.com" +
+        " and release-assets.githubusercontent.com, or put golangci-lint" +
+        " on the PATH.",
+    );
+    process.exit(2);
+  }
+}
+
+const result = spawnSync(process.execPath, [cli, ...process.argv.slice(2)], {
+  stdio: "inherit",
+  env,
+});
+if (result.error) {
+  console.error(`aislop-pinned: ${result.error.message}`);
+  process.exit(2);
+}
+process.exit(result.status ?? 1);
