@@ -2,8 +2,14 @@
   "name": "aislop-scan-action-pin",
   "version": "0.0.0",
   "private": true,
-  "description": "Version pin for the aislop CLI run by this composite action.",
+  "description": "Version pin for the aislop CLI run by this composite action and its pre-commit hook.",
   "license": "Apache-2.0",
+  "bin": {
+    "aislop-pinned": "hooks/aislop-pinned"
+  },
+  "files": [
+    "hooks"
+  ],
   "engines": {
     "node": ">=22.13.0"
   },

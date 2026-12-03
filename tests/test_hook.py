@@ -182,7 +182,6 @@ def run_stub(
     return Run(result, recorded, len(tools.read_text().splitlines()))
 
 
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 def test_pieces_agree() -> None:
     target = wrapper()
     assert target.is_file()
@@ -192,7 +191,6 @@ def test_pieces_agree() -> None:
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 def test_wrapper_passes_arguments(tmp_path: Path) -> None:
     args = ("ci", "--human", "two words", "--", "-V")
     run = run_stub(tmp_path, *args)
@@ -202,13 +200,11 @@ def test_wrapper_passes_arguments(tmp_path: Path) -> None:
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 def test_wrapper_propagates_status(tmp_path: Path) -> None:
     assert run_stub(tmp_path, "ci", status=3).result.returncode == 3
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 @pytest.mark.parametrize("telemetry", [None, "0", ""])
 def test_wrapper_disables_telemetry(tmp_path: Path, telemetry: str | None) -> None:
     run = run_stub(tmp_path, "ci", telemetry=telemetry)
@@ -218,7 +214,6 @@ def test_wrapper_disables_telemetry(tmp_path: Path, telemetry: str | None) -> No
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 @pytest.mark.parametrize("where", ["bundled", "on_path"])
 def test_wrapper_keeps_present_engine(tmp_path: Path, where: str) -> None:
     run = run_stub(
@@ -230,7 +225,6 @@ def test_wrapper_keeps_present_engine(tmp_path: Path, where: str) -> None:
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 @pytest.mark.parametrize("tools_status", [0, 1])
 def test_wrapper_provisions_missing_engine(tmp_path: Path, tools_status: int) -> None:
     # aislop-tools exits 1 when an optional analyzer fails even though
@@ -244,7 +238,6 @@ def test_wrapper_provisions_missing_engine(tmp_path: Path, tools_status: int) ->
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 def test_wrapper_fails_without_engine(tmp_path: Path) -> None:
     run = run_stub(tmp_path, "ci", bundled=False, tools_status=1)
     assert run.result.returncode == 2
@@ -254,7 +247,6 @@ def test_wrapper_fails_without_engine(tmp_path: Path) -> None:
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 @pytest.mark.parametrize("where", ["bundled", "on_path", "provisioned"])
 def test_wrapper_finds_windows_engine(tmp_path: Path, where: str) -> None:
     run = run_stub(
@@ -283,7 +275,6 @@ def package_root(binary: str) -> Path:
 
 
 @needs_node
-@pytest.mark.xfail(strict=True, reason="hook not yet published")
 def test_wrapper_runs_pinned_aislop(tmp_path: Path, aislop: str) -> None:
     modules = tmp_path / "node_modules"
     modules.mkdir()

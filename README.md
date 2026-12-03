@@ -118,6 +118,46 @@ than blame the pull request (see [Scan coverage](#scan-coverage)):
 
 <!-- markdownlint-enable MD013 MD046 -->
 
+## Use as a pre-commit hook
+
+This repository also publishes aislop as a pre-commit / prek hook. Add
+it to a repository's `.pre-commit-config.yaml`, pinned as for any other
+hook:
+
+<!-- markdownlint-disable MD013 MD046 -->
+
+```yaml
+  - repo: https://github.com/lfreleng-actions/aislop-scan-action
+    rev: <commit or tag object SHA>  # frozen: vX.Y.Z
+    hooks:
+      - id: aislop
+```
+
+<!-- markdownlint-enable MD013 MD046 -->
+
+The hook runs the aislop version this action pins in `package.json`:
+moving `rev` to a new release of the action also moves aislop. It
+runs `aislop ci --human` over the whole repository, judged by that
+repository's `.aislop/config.yml`, and sets `AISLOP_NO_TELEMETRY=1`
+whatever the caller's environment holds.
+
+aislop lints Go with `golangci-lint`, and without it skips those checks
+yet still passes. When neither the hook's environment nor the `PATH`
+holds one, the hook downloads the version the pinned aislop bundles
+through `aislop-tools`, once, as the action does. When that download
+fails, the hook fails rather than pass a partial scan: allow access to
+`github.com` and `release-assets.githubusercontent.com`, or install
+`golangci-lint` on the `PATH`.
+
+pre-commit.ci cannot run the hook, because the scan needs the network.
+List `aislop` under `ci.skip`:
+
+```yaml
+ci:
+  skip:
+    - aislop
+```
+
 ## How it works
 
 1. The runner checks the action out at the ref a consumer pins. The
@@ -477,7 +517,9 @@ Without `AISLOP_BIN` the tests look for the pinned version on the
 
 `package.json` pins the aislop version and `package-lock.json` locks it
 with integrity hashes. Dependabot's `npm` ecosystem watches these files
-and opens a pull request when a new aislop release ships.
+and opens a pull request when a new aislop release ships. The
+[pre-commit hook](#use-as-a-pre-commit-hook) follows the same
+`package.json` pin.
 
 The default Ruff follows the `astral-sh/ruff-pre-commit` rev in this
 repository's own `.pre-commit-config.yaml`, so the pre-commit autoupdate that

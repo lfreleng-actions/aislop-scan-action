@@ -1,0 +1,13 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The Linux Foundation
+
+# The aislop quality gate as a pre-commit / prek hook, at the aislop
+# version this action pins in package.json.
+- id: aislop
+  name: aislop
+  description: 'Score the repository with the aislop version this action pins.'
+  entry: aislop-pinned ci --human
+  language: node
+  pass_filenames: false
+  always_run: true
