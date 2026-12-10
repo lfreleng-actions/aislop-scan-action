@@ -31,6 +31,7 @@ SEEDS = (
     b"\x00\x00repos:\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
     b"    rev: v0.17.6\n    hooks:\n      - id: ruff\n",
 )
+VALID = (SEEDS[0], SEEDS[4])
 
 
 def assert_version(result: object) -> None:
@@ -39,6 +40,24 @@ def assert_version(result: object) -> None:
     version, source = result
     assert isinstance(version, str) and VERSION.fullmatch(version)
     assert isinstance(source, str) and source
+
+
+def assert_resolution(result: object, expected: tuple[str, str]) -> None:
+    """Require the complete resolver result expected for a known pin."""
+    assert_version(result)
+    assert result == expected
+
+
+def expected_resolution(data: bytes, project: Path) -> tuple[str, str] | None:
+    """Independently state the exact result for the known-valid pin seeds."""
+    if data == SEEDS[0]:
+        return "0.17.6", f"uv.lock in {project}"
+    if data == SEEDS[4]:
+        return (
+            "0.17.6",
+            f".pre-commit-config.yaml ruff-pre-commit rev in {project}",
+        )
+    return None
 
 
 def _strict_stderr() -> tuple[io.BytesIO, io.TextIOWrapper]:
@@ -69,6 +88,9 @@ def check(data: bytes, root: Path) -> None:
     stream.flush()
     warning_text = raw.getvalue().decode("utf-8", "strict")
     assert_version(result)
+    expected = expected_resolution(data, project)
+    if expected is not None:
+        assert_resolution(result, expected)
     assert {
         path.relative_to(root).as_posix(): path.read_bytes()
         for path in root.rglob("*")
@@ -85,11 +107,13 @@ def check(data: bytes, root: Path) -> None:
         try:
             automatic = ruff_version.resolve("auto", project, default)
         except ValueError:
-            automatic = None
+            assert data not in VALID, "a known-valid pin must resolve"
+        else:
+            assert_version(automatic)
+            if expected is not None:
+                assert_resolution(automatic, expected)
     stream.flush()
     raw.getvalue().decode("utf-8", "strict")
-    if automatic is not None:
-        assert_version(automatic)
     assert {
         path.relative_to(root).as_posix(): path.read_bytes()
         for path in root.rglob("*")
@@ -105,13 +129,15 @@ def start() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         corpus = root / "corpus"
+        work = root / "work"
         corpus.mkdir()
+        work.mkdir()
         for index, seed in enumerate(SEEDS):
             (corpus / f"seed-{index}").write_bytes(seed)
         args = sys.argv[1:]
         if not any(Path(argument).is_file() for argument in args):
             args = [*args, str(corpus)]
-        atheris.Setup([sys.argv[0], *args], lambda data: check(data, root))
+        atheris.Setup([sys.argv[0], *args], lambda data: check(data, work))
         atheris.Fuzz()
 
 

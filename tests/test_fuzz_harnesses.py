@@ -3,6 +3,7 @@
 """Replay fuzz corpus inputs without requiring the fuzzing engine."""
 
 import importlib.util
+import shutil
 import subprocess
 from pathlib import Path
 from types import ModuleType
@@ -41,9 +42,22 @@ def test_ruff_corpus(tmp_path: Path) -> None:
 
 def test_each_oracle_rejects_a_wrong_result(tmp_path: Path) -> None:
     sarif = load("fuzz_aislop_sarif")
-    report = {"cliVersion": "1", "diagnostics": []}
+    report = {
+        "cliVersion": "1",
+        "diagnostics": [{"rule": "r", "filePath": "a.py", "message": "m", "line": 2}],
+    }
     with pytest.raises(AssertionError):
         sarif._assert_sarif(report, {})
+    actual = sarif.aislop_sarif.to_sarif(report)
+    result = actual["runs"][0]["results"][0]
+    physical = result["locations"][0]["physicalLocation"]
+    physical["artifactLocation"]["uri"] = "wrong.py"
+    with pytest.raises(AssertionError):
+        sarif._assert_sarif(report, actual)
+    physical["artifactLocation"]["uri"] = "a.py"
+    physical["region"]["startLine"] = 3
+    with pytest.raises(AssertionError):
+        sarif._assert_sarif(report, actual)
 
     summary = load("fuzz_aislop_summary")
     with pytest.raises(AssertionError):
@@ -52,15 +66,23 @@ def test_each_oracle_rejects_a_wrong_result(tmp_path: Path) -> None:
     ruff = load("fuzz_ruff_version")
     with pytest.raises(AssertionError):
         ruff.assert_version(("not-a-version", "source"))
+    with pytest.raises(AssertionError):
+        ruff.assert_resolution(
+            ("9.9.9", "fabricated source"),
+            ("0.17.6", f"uv.lock in {tmp_path / 'project'}"),
+        )
 
 
 def test_harness_discovery_literal_is_limited_to_harness_files() -> None:
+    if not (ROOT / ".git").exists() or shutil.which("git") is None:
+        pytest.skip("no Git metadata")
     result = subprocess.run(
         ["git", "ls-files", "-z", "--", "*.py"],
         cwd=ROOT,
         capture_output=True,
-        check=True,
     )
+    if result.returncode != 0:
+        pytest.skip("no Git metadata")
     paths = [ROOT / path.decode() for path in result.stdout.split(b"\0") if path]
     literal = "import " + "atheris"
     matches = {

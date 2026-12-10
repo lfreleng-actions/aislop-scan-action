@@ -3,6 +3,7 @@
 """Fuzz the documented JSON-report-to-SARIF conversion contract."""
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -27,6 +28,7 @@ SEEDS = (
     b'{"rule":"b","filePath":"b.py","message":"second"}]}',
     b'{"cliVersion":"1","diagnostics":[{"rule":"r","filePath":"f","message":"m","changeContext":NaN}]}',
 )
+VALID = (SEEDS[0], SEEDS[3], SEEDS[4])
 
 
 def _assert_sarif(report: object, actual: object) -> None:
@@ -73,12 +75,19 @@ def _assert_sarif(report: object, actual: object) -> None:
         assert message.get("text") == diagnostic["message"]
         locations = result.get("locations")
         assert isinstance(locations, list) and len(locations) == 1
-        physical = locations[0].get("physicalLocation")
+        location = locations[0]
+        assert isinstance(location, dict)
+        physical = location.get("physicalLocation")
         assert isinstance(physical, dict)
+        artifact = physical.get("artifactLocation")
+        assert isinstance(artifact, dict)
+        assert artifact.get("uri") == diagnostic["filePath"].replace(os.sep, "/")
         region = physical.get("region")
         assert isinstance(region, dict)
         for key in ("startLine", "startColumn"):
-            assert type(region.get(key)) is int and region[key] >= 1
+            expected = diagnostic.get("line" if key == "startLine" else "column", 0)
+            assert type(expected) is int
+            assert type(region.get(key)) is int and region[key] == max(expected, 1)
 
     pending: list[object] = [actual]
     while pending:
@@ -100,12 +109,14 @@ def check(data: bytes, root: Path) -> None:
     try:
         report = aislop_sarif.load_report(path)
     except aislop_sarif.ReportError as error:
+        assert data not in VALID, "a known-valid report must load"
         assert path.name in str(error)
         return
     expected_report = json.loads(data.decode("utf-8"))
     try:
         actual = aislop_sarif.to_sarif(report)
     except aislop_sarif.ReportError:
+        assert data not in VALID, "a known-valid report must convert"
         return
     _assert_sarif(expected_report, actual)
 
@@ -118,13 +129,15 @@ def start() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         corpus = root / "corpus"
+        work = root / "work"
         corpus.mkdir()
+        work.mkdir()
         for index, seed in enumerate(SEEDS):
             (corpus / f"seed-{index}").write_bytes(seed)
         args = sys.argv[1:]
         if not any(Path(argument).is_file() for argument in args):
             args = [*args, str(corpus)]
-        atheris.Setup([sys.argv[0], *args], lambda data: check(data, root))
+        atheris.Setup([sys.argv[0], *args], lambda data: check(data, work))
         atheris.Fuzz()
 
 
