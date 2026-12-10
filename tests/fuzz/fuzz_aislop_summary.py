@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 The Linux Foundation
 """Fuzz summary rendering and its workflow annotations."""
 
+import base64
 import io
 import json
 import sys
@@ -36,6 +37,15 @@ SEEDS = (
     b'{"diagnostics":[{"filePath":5}]}',
     b'{"diagnostics":[{"filePath":"x|y\\nz","message":"a\\rb","rule":"r","line":-3}]}',
     b'{"diagnostics":[{"rule":"r\\ud800","message":"m\\udfff","filePath":"f"}]}',
+    b'{"diagnostics":[{"rule":"security/dependency-audit-skipped",'
+    b'"message":"m|x\\ry","help":"h\\nz"}]}',
+    b'{"diagnostics":[{"rule":"r:a,b","filePath":"f,one:two","message":"m"}]}',
+    base64.b64decode(
+        "eyJkaWFnbm9zdGljcyI6W3sicnVsZSI6InN8fHxcXFxcXFxcXFxcXFxcXFxcXFxc"
+        "XFxcXFxcXFxcXFxcfHx8fHx8fCJ9XX0="
+    ),
+    b'{"diagnostics":[{"rule":"r\\fvalue"}]}',
+    b'{"diagnostics":[' + b"[" * 1100 + b"0" + b"]" * 1100 + b"]}",
 )
 
 
@@ -61,6 +71,17 @@ def _text(value: object) -> str:
 
 def _single_line(value: str) -> str:
     return value.replace("\r", " ").replace("\n", " ")
+
+
+def _table_cell(value: str) -> str:
+    cell = []
+    backslashes = 0
+    for char in _single_line(value):
+        if char == "|" and backslashes % 2 == 0:
+            cell.append("\\")
+        cell.append(char)
+        backslashes = backslashes + 1 if char == "\\" else 0
+    return "".join(cell)
 
 
 def _diagnostics(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -137,18 +158,18 @@ def _expected(data: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
     finding_rows = []
     for item in findings:
         level = item["level"]
-        label = LEVELS.get(level, level)
+        label = _table_cell(LEVELS.get(level, level))
         file = _single_line(item["file"])
         short = basename(file) or file
+        short = _table_cell(short)
         location_label = short + (f":{item['line']}" if item["line"] else "")
         location = f"`{location_label}`" if file else ""
-        message = _single_line(item["msg"]).replace("|", "\\|")
+        message = _table_cell(item["msg"])
         if len(message) > 200:
             message = message[:197] + "..."
-        row = (
-            f"| {label} | `{_single_line(item['engine'])}` | "
-            f"`{_single_line(item['rule'])}` | {location} | {message} |"
-        )
+        engine = _table_cell(item["engine"])
+        rule = _table_cell(item["rule"])
+        row = f"| {label} | `{engine}` | `{rule}` | {location} | {message} |"
         finding_rows.append(row)
 
     coverage_rows = []
@@ -157,10 +178,11 @@ def _expected(data: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
         detail = item["msg"] or item["rule"]
         if item["help"]:
             detail = f"{detail}: {item['help']}"
-        detail = _single_line(detail).replace("|", "\\|")
-        coverage_rows.append(f"| `{_single_line(item['rule'])}` | {detail} |")
+        raw_detail = _single_line(detail)
+        escaped_detail = _table_cell(raw_detail)
+        coverage_rows.append(f"| `{_table_cell(item['rule'])}` | {escaped_detail} |")
         warning = "::warning title=aislop%3A scan coverage degraded::" + _data(
-            f"{item['rule']}: {_single_line(detail)}"
+            f"{item['rule']}: {raw_detail}"
         )
         annotation_lines.append(warning)
 
@@ -172,7 +194,7 @@ def _expected(data: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
         if item["line"]:
             parts.append(f"line={item['line']}")
         parts.append(f"title={_property('aislop: ' + item['rule'])}")
-        message = _single_line(item["msg"]).strip() or item["rule"]
+        message = item["msg"].replace("\n", " ").strip() or item["rule"]
         annotation_lines.append(f"::{level} {','.join(parts)}::{_data(message)}")
     return finding_rows, coverage_rows, annotation_lines
 
@@ -191,7 +213,7 @@ def assert_contract(
         assert "\r" not in row and "\n" not in row
         assert _pipes(row) == (6 if row in expected_findings else 3)
     assert "\r" not in annotation_output
-    actual_annotations = annotation_output.splitlines()
+    actual_annotations = annotation_output[:-1].split("\n") if annotation_output else []
     assert all(line.startswith("::") for line in actual_annotations)
     assert actual_annotations == expected_annotations
 
@@ -209,16 +231,19 @@ def _capture(data: dict[str, Any]) -> str:
 
 def check(data: bytes, root: Path) -> None:
     """Load a report, render both tables, and check its emitted commands."""
-    try:
-        parsed = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
-        return
-    if not isinstance(parsed, dict):
-        return
     path = root / "report.json"
     path.write_bytes(data)
     report = aislop_summary._load_report(path)
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+        assert report is None
+        return
+    if not isinstance(parsed, dict):
+        assert report is None
+        return
     assert isinstance(report, dict)
+    assert report == parsed
     findings, coverage = aislop_coverage.partition(aislop_summary._normalise(report))
     context = {"top_n": len(findings), "repo": "", "sha": "", "server": ""}
     finding_table = aislop_summary._render_findings_table(findings, context)
@@ -232,6 +257,7 @@ def start() -> None:
     """Start libFuzzer with the in-memory regression corpus."""
     import atheris
 
+    atheris.instrument_all()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         corpus = root / "corpus"

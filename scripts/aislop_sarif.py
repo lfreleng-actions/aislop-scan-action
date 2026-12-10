@@ -61,20 +61,25 @@ def _check_diagnostic(diag: object, index: int) -> Diagnostic:
 
 def _rule(diag: Diagnostic) -> dict[str, Any]:
     """Describe a rule from the first diagnostic that raised it."""
+    help_text = diag.get("help")
+    if not isinstance(help_text, str) or not help_text:
+        help_text = diag["message"]
     return {
         "id": diag["rule"],
         "name": diag["rule"],
         "shortDescription": {"text": diag["message"]},
-        "help": {"text": diag.get("help") or diag["message"]},
+        "help": {"text": help_text},
     }
 
 
 def _result(diag: Diagnostic, index: int, rule_index: int) -> dict[str, Any]:
     """Build the SARIF result for one diagnostic."""
+    severity = diag.get("severity")
+    level = LEVELS.get(severity, "note") if isinstance(severity, str) else "note"
     result: dict[str, Any] = {
         "ruleId": diag["rule"],
         "ruleIndex": rule_index,
-        "level": LEVELS.get(str(diag.get("severity")), "note"),
+        "level": level,
         "message": {"text": diag["message"]},
         "locations": [
             {
@@ -89,8 +94,11 @@ def _result(diag: Diagnostic, index: int, rule_index: int) -> dict[str, Any]:
         ],
     }
     # Set in changes mode: whether the finding sits on a changed line.
-    if diag.get("changeContext"):
-        result["properties"] = {"changeContext": diag["changeContext"]}
+    change_context = diag.get("changeContext")
+    if change_context:
+        if not isinstance(change_context, str):
+            raise ReportError(f"diagnostic {index}: 'changeContext' is not a string")
+        result["properties"] = {"changeContext": change_context}
     return result
 
 
@@ -139,7 +147,7 @@ def load_report(path: Path) -> object:
     """Parse the JSON report at path, naming the file on failure."""
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise ReportError(f"cannot read report {path}: {exc}") from exc
 
 

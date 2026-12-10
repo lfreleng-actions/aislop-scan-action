@@ -21,21 +21,18 @@ def load(name: str) -> ModuleType:
     return module
 
 
-@pytest.mark.xfail(strict=True, reason="Regression seeds expose reported defects")
 def test_sarif_corpus(tmp_path: Path) -> None:
     module = load("fuzz_aislop_sarif")
     for seed in module.SEEDS:
         module.check(seed, tmp_path)
 
 
-@pytest.mark.xfail(strict=True, reason="Regression seeds expose reported defects")
 def test_summary_corpus(tmp_path: Path) -> None:
     module = load("fuzz_aislop_summary")
     for seed in module.SEEDS:
         module.check(seed, tmp_path)
 
 
-@pytest.mark.xfail(strict=True, reason="Regression seeds expose reported defects")
 def test_ruff_corpus(tmp_path: Path) -> None:
     module = load("fuzz_ruff_version")
     for seed in module.SEEDS:

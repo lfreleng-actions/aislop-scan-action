@@ -50,6 +50,18 @@ ENGINES_ROW = (
 Finding = dict[str, Any]
 
 
+def _table_cell(value: str) -> str:
+    """Keep an untrusted value inside one Markdown table cell."""
+    cell: list[str] = []
+    backslashes = 0
+    for char in value.replace("\r", " ").replace("\n", " "):
+        if char == "|" and backslashes % 2 == 0:
+            cell.append("\\")
+        cell.append(char)
+        backslashes = backslashes + 1 if char == "\\" else 0
+    return "".join(cell)
+
+
 def is_notice(diag: dict[str, Any]) -> bool:
     """Return True when a diagnostic records coverage loss, not a defect."""
     return diag.get("rule") in COVERAGE_RULES
@@ -67,7 +79,7 @@ def detail(item: Finding) -> str:
     text = str(item["msg"] or item["rule"])
     if item["help"]:
         text = f"{text}: {item['help']}"
-    return text.replace("\n", " ")
+    return text.replace("\r", " ").replace("\n", " ")
 
 
 def render(coverage: list[Finding], engines_ready: bool) -> list[str]:
@@ -83,8 +95,9 @@ def render(coverage: list[Finding], engines_ready: bool) -> list[str]:
     out = ["## Coverage \u26a0\ufe0f", "", f"{count} {NOTE}", ""]
     out.extend(["| Rule | Detail |", "| --- | --- |"])
     for item in coverage:
-        cell = detail(item).replace("|", "\\|")
-        out.append(f"| `{item['rule']}` | {cell} |")
+        cell = _table_cell(detail(item))
+        rule = _table_cell(str(item["rule"]))
+        out.append(f"| `{rule}` | {cell} |")
     if not engines_ready:
         out.append(f"| `engines` | {ENGINES_ROW} |")
     out.append("")

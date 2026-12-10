@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import ruff_version  # noqa: E402
 
-VERSION = re.compile(ruff_version.VERSION)
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 DEFAULT_TEXT = (
     "repos:\n"
     "  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
@@ -28,6 +28,8 @@ SEEDS = (
     b'[[package]]\nname = "ruff"\nversion = "0.17.6"\n'
     b'[[package]]\nname = "ruff"\nversion = "0.17.7"\n\x00\x00',
     b"\xff\x00[dependency-groups]\ndev = ['ruff==0.17.6']\x00",
+    b"\x00\x00repos:\n  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
+    b"    rev: v0.17.6\n    hooks:\n      - id: ruff\n",
 )
 
 
@@ -55,14 +57,29 @@ def check(data: bytes, root: Path) -> None:
         (project / name).write_bytes(content)
     default = root / "action-pre-commit.yaml"
     default.write_text(DEFAULT_TEXT, encoding="utf-8")
+    before = {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
 
     raw, stream = _strict_stderr()
     with redirect_stderr(stream):
         result = ruff_version.resolve("", project, default)
     stream.flush()
-    raw.getvalue().decode("utf-8", "strict")
+    warning_text = raw.getvalue().decode("utf-8", "strict")
     assert_version(result)
+    assert {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    } == before
+    if data == SEEDS[1]:
+        assert result[1] == "the action's default, its own ruff-pre-commit rev"
+        assert "::warning::Ignoring the Ruff pin in uv.lock:" in warning_text
 
+    for name, content in zip(names, contents, strict=True):
+        (project / name).write_bytes(content)
     raw, stream = _strict_stderr()
     with redirect_stderr(stream):
         try:
@@ -73,12 +90,18 @@ def check(data: bytes, root: Path) -> None:
     raw.getvalue().decode("utf-8", "strict")
     if automatic is not None:
         assert_version(automatic)
+    assert {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    } == before
 
 
 def start() -> None:
     """Start libFuzzer with the in-memory regression corpus."""
     import atheris
 
+    atheris.instrument_all()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         corpus = root / "corpus"

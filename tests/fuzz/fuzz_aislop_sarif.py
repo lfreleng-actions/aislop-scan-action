@@ -23,6 +23,9 @@ SEEDS = (
     + b"]" * 1100
     + b"]}",
     b'{"cliVersion":"1","diagnostics":[{"rule":"r","filePath":"f","message":"m","help":["x"]}]}',
+    b'{"cliVersion":"1","diagnostics":[{"rule":"a","filePath":"a.py","message":"first"},'
+    b'{"rule":"b","filePath":"b.py","message":"second"}]}',
+    b'{"cliVersion":"1","diagnostics":[{"rule":"r","filePath":"f","message":"m","changeContext":NaN}]}',
 )
 
 
@@ -99,17 +102,19 @@ def check(data: bytes, root: Path) -> None:
     except aislop_sarif.ReportError as error:
         assert path.name in str(error)
         return
+    expected_report = json.loads(data.decode("utf-8"))
     try:
         actual = aislop_sarif.to_sarif(report)
     except aislop_sarif.ReportError:
         return
-    _assert_sarif(report, actual)
+    _assert_sarif(expected_report, actual)
 
 
 def start() -> None:
     """Start libFuzzer with the in-memory regression corpus."""
     import atheris
 
+    atheris.instrument_all()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         corpus = root / "corpus"

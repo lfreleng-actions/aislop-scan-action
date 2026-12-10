@@ -570,6 +570,19 @@ The update flow:
   untracked files in the caller's working tree. The output paths
   surface through the `sarif-file` and `report-file` outputs.
 
+## Fuzzing
+
+The test harnesses exercise SARIF conversion, summary rendering and
+Ruff version resolution. Install Atheris separately, then run a harness
+with libFuzzer options or input files:
+
+```bash
+python -m pip install atheris
+python tests/fuzz/fuzz_aislop_sarif.py -runs=1000
+```
+
+The test suite replays each harness's seed corpus without Atheris.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
