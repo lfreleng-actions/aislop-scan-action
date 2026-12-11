@@ -46,11 +46,48 @@ MAX_MSG_LEN = 200
 Finding = dict[str, Any]
 
 
+def _display(value: object) -> str:
+    """Render an untrusted JSON scalar without recursing into containers."""
+    if isinstance(value, str):
+        text = value
+    elif value is None:
+        text = "None"
+    elif isinstance(value, bool):
+        text = "True" if value else "False"
+    elif isinstance(value, int):
+        try:
+            text = str(value)
+        except ValueError:
+            text = "[integer]"
+    elif isinstance(value, float):
+        text = repr(value)
+    else:
+        text = "[non-string]"
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _single_line(value: str) -> str:
+    """Keep an untrusted value on one rendered line."""
+    return value.replace("\r", " ").replace("\n", " ")
+
+
+def _table_cell(value: str) -> str:
+    """Keep an untrusted value inside one Markdown table cell."""
+    cell: list[str] = []
+    backslashes = 0
+    for char in _single_line(value):
+        if char == "|" and backslashes % 2 == 0:
+            cell.append("\\")
+        cell.append(char)
+        backslashes = backslashes + 1 if char == "\\" else 0
+    return "".join(cell)
+
+
 def _render_link(file: str, line: int | None, repo: str, sha: str, server: str) -> str:
     """Render a path:line link with the basename as visible text."""
     if not file:
         return ""
-    short = basename(file) or file
+    short = _table_cell(basename(file) or file)
     label = short + (f":{line}" if line else "")
     if not repo or not sha:
         return f"`{label}`"
@@ -64,7 +101,7 @@ def _load_report(json_path: Path) -> dict[str, Any] | None:
     try:
         with json_path.open(encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
@@ -89,17 +126,18 @@ def _normalise(data: dict[str, Any]) -> list[Finding]:
         line: int | None = None
         if raw_line is not None:
             try:
-                line = int(raw_line) or None
-            except (TypeError, ValueError):
+                parsed_line = int(raw_line)
+                line = parsed_line if parsed_line > 0 else None
+            except (TypeError, ValueError, OverflowError):
                 line = None
         findings.append(
             {
-                "engine": diag.get("engine", "?"),
-                "rule": diag.get("rule", "?"),
-                "level": diag.get("severity", "warning"),
-                "msg": str(diag.get("message", "")).strip(),
-                "help": str(diag.get("help") or "").strip(),
-                "file": diag.get("filePath", ""),
+                "engine": _display(diag.get("engine", "?")),
+                "rule": _display(diag.get("rule", "?")),
+                "level": _display(diag.get("severity", "warning")),
+                "msg": _display(diag.get("message", "")).strip(),
+                "help": _display(diag.get("help") or "").strip(),
+                "file": _display(diag.get("filePath", "")),
                 "line": line,
             }
         )
@@ -275,12 +313,17 @@ def _render_findings_table(findings: list[Finding], ctx: dict[str, Any]) -> list
     out.append("| Severity | Engine | Rule | Location | Message |")
     out.append("| --- | --- | --- | --- | --- |")
     for f in shown:
-        lvl_label = LEVEL_LABEL.get(f["level"], f["level"])
-        msg = f["msg"].replace("|", "\\|").replace("\n", " ")
+        level = f["level"]
+        if not isinstance(level, str):
+            level = "warning"
+        lvl_label = _table_cell(LEVEL_LABEL.get(level, level))
+        msg = _table_cell(f["msg"])
         if len(msg) > MAX_MSG_LEN:
             msg = msg[: MAX_MSG_LEN - 3] + "..."
         loc = _render_link(f["file"], f["line"], ctx["repo"], ctx["sha"], ctx["server"])
-        out.append(f"| {lvl_label} | `{f['engine']}` | `{f['rule']}` | {loc} | {msg} |")
+        engine = _table_cell(f["engine"])
+        rule = _table_cell(f["rule"])
+        out.append(f"| {lvl_label} | `{engine}` | `{rule}` | {loc} | {msg} |")
     return out
 
 

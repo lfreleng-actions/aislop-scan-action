@@ -132,7 +132,7 @@ def resolve(requested: str, root: Path, default: Path) -> tuple[str, str]:
     for name, read in project_sources():
         try:
             version = read(root)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             if requested == "auto":
                 raise ValueError(
                     f"{name}: {error}; set ruff-version to an exact version"
@@ -147,7 +147,7 @@ def resolve(requested: str, root: Path, default: Path) -> tuple[str, str]:
             return version, f"{name} in {root}"
     try:
         version = precommit_pin(default)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise ActionDefect(f"{default}: {error}") from error
     if not version:
         raise ActionDefect(f"{default} pins no ruff-pre-commit release")
