@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import aislop_coverage  # noqa: E402
 import aislop_summary  # noqa: E402
+from aislop_context import Context  # noqa: E402
 
 COVERAGE_RULES = {
     "security/dependency-audit-skipped",
@@ -245,7 +246,18 @@ def check(data: bytes, root: Path) -> None:
     assert isinstance(report, dict)
     assert report == parsed
     findings, coverage = aislop_coverage.partition(aislop_summary._normalise(report))
-    context = {"top_n": len(findings), "repo": "", "sha": "", "server": ""}
+    context: Context = {
+        "json_path": path,
+        "top_n": len(findings),
+        "scope": "",
+        "annotate": False,
+        "engines_ready": True,
+        "summary_path": None,
+        "repo": "",
+        "sha": "",
+        "short_sha": "",
+        "server": "",
+    }
     finding_table = aislop_summary._render_findings_table(findings, context)
     coverage_table = aislop_coverage.render(coverage, True)
     finding_rows = [line for line in finding_table if line.startswith("|")][2:]

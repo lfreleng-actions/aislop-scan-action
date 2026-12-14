@@ -141,7 +141,10 @@ DIAG = {
 def test_mapping_of_one_diagnostic() -> None:
     """Hand-written check of the mapping, independent of aislop."""
     sarif = aislop_sarif.to_sarif(_report(DIAG))
-    run = sarif["runs"][0]
+    runs = sarif["runs"]
+    assert isinstance(runs, list)
+    run = runs[0]
+    assert isinstance(run, dict)
     assert run["tool"]["driver"]["version"] == "1.2.3"
     assert run["tool"]["driver"]["rules"] == [
         {
