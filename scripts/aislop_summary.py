@@ -22,17 +22,31 @@ Configuration comes from the environment:
 """
 
 import json
-import os
-import re
 import sys
 from collections import Counter
 from pathlib import Path
 from posixpath import basename
-from typing import Any
+from typing import cast
 from urllib.parse import quote
 
 import aislop_coverage
+from aislop_context import Context, read_context
 from wf_commands import escape_wf_data, escape_wf_property
+
+Finding = aislop_coverage.Finding
+
+
+def _string_keyed_dict(value: object) -> dict[str, object] | None:
+    """Return a JSON object with string keys, or None for other values."""
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, object] = {}
+    for key, item in cast(dict[object, object], value).items():
+        if not isinstance(key, str):
+            return None
+        result[key] = item
+    return result
+
 
 LEVEL_LABEL = {
     "error": "\u26d4 Error",
@@ -42,8 +56,6 @@ LEVEL_LABEL = {
 LEVEL_ORDER = ["error", "warning", "info"]
 WARN_CMD = {"error": "error", "warning": "warning", "info": "notice"}
 MAX_MSG_LEN = 200
-
-Finding = dict[str, Any]
 
 
 def _display(value: object) -> str:
@@ -96,19 +108,17 @@ def _render_link(file: str, line: int | None, repo: str, sha: str, server: str) 
     return f"[`{label}`]({url})"
 
 
-def _load_report(json_path: Path) -> dict[str, Any] | None:
+def _load_report(json_path: Path) -> dict[str, object] | None:
     """Load the aislop JSON report; return None when unreadable."""
     try:
         with json_path.open(encoding="utf-8") as fh:
-            data = json.load(fh)
+            data: object = json.load(fh)
     except (OSError, ValueError, RecursionError):
         return None
-    if not isinstance(data, dict):
-        return None
-    return data
+    return _string_keyed_dict(data)
 
 
-def _normalise(data: dict[str, Any]) -> list[Finding]:
+def _normalise(data: dict[str, object]) -> list[Finding]:
     """Extract and sort the diagnostics from an aislop report.
 
     aislop reports ``line: 0`` for whole-file findings; normalise that
@@ -119,12 +129,13 @@ def _normalise(data: dict[str, Any]) -> list[Finding]:
     diags = data.get("diagnostics")
     if not isinstance(diags, list):
         diags = []
-    for diag in diags:
-        if not isinstance(diag, dict):
+    for diag in cast(list[object], diags):
+        record = _string_keyed_dict(diag)
+        if record is None:
             continue
-        raw_line = diag.get("line")
+        raw_line = record.get("line")
         line: int | None = None
-        if raw_line is not None:
+        if isinstance(raw_line, (str, int, float)):
             try:
                 parsed_line = int(raw_line)
                 line = parsed_line if parsed_line > 0 else None
@@ -132,12 +143,12 @@ def _normalise(data: dict[str, Any]) -> list[Finding]:
                 line = None
         findings.append(
             {
-                "engine": _display(diag.get("engine", "?")),
-                "rule": _display(diag.get("rule", "?")),
-                "level": _display(diag.get("severity", "warning")),
-                "msg": _display(diag.get("message", "")).strip(),
-                "help": _display(diag.get("help") or "").strip(),
-                "file": _display(diag.get("filePath", "")),
+                "engine": _display(record.get("engine", "?")),
+                "rule": _display(record.get("rule", "?")),
+                "level": _display(record.get("severity", "warning")),
+                "msg": _display(record.get("message", "")).strip(),
+                "help": _display(record.get("help") or "").strip(),
+                "file": _display(record.get("filePath", "")),
                 "line": line,
             }
         )
@@ -153,80 +164,11 @@ def _normalise(data: dict[str, Any]) -> list[Finding]:
     return findings
 
 
-def _int_env(name: str, default: int) -> int:
-    """Read an integer from the environment; fall back on bad input."""
-    try:
-        return int(os.environ.get(name, str(default)))
-    except ValueError:
-        return default
-
-
-# The repo segment must not be all dots ("." / "..") so a "valid"
-# override can never URL-normalise into a different blob-link path.
-# Owner: alphanumeric with inner hyphens/underscores (underscores
-# appear in Enterprise Managed User logins); no dots, no leading or
-# trailing separator. Repo: must not be all dots ("." / "..") so a
-# "valid" override can never URL-normalise into a different
-# blob-link path.
-_REPO_RE = re.compile(
-    r"^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?"
-    r"/(?!\.+$)[A-Za-z0-9._-]+$"
-)
-_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
-
-
-def _label_overrides() -> tuple[str, str]:
-    """Read and validate the summary label override pair.
-
-    ``AISLOP_REPOSITORY`` and ``AISLOP_SHA`` override the ambient
-    GitHub values so summaries can label a checkout of a different
-    repository (for example in an organisation-wide scan matrix).
-    The pair applies atomically and each value must be well formed
-    (``owner/repo``; 7-40 hex-digit SHA): a partial or malformed
-    override would mislabel the summary or break its links, so it is
-    ignored with a warning.
-    """
-    repo = os.environ.get("AISLOP_REPOSITORY", "").strip()
-    sha = os.environ.get("AISLOP_SHA", "").strip()
-    if not repo and not sha:
-        return "", ""
-    if not (_REPO_RE.match(repo) and _SHA_RE.match(sha)):
-        print(
-            "::warning::AISLOP_REPOSITORY and AISLOP_SHA must be set"
-            " together as owner/repo and a 7-40 hex-digit commit SHA;"
-            " ignoring the override"
-        )
-        return "", ""
-    return repo, sha
-
-
-def _read_context() -> dict[str, Any]:
-    """Collect configuration and repository context from the env."""
-    repo_override, sha_override = _label_overrides()
-    sha = sha_override or os.environ.get("GITHUB_SHA", "")
-    return {
-        "json_path": Path(os.environ["AISLOP_JSON"]),
-        "top_n": _int_env("AISLOP_TOP_N", 10),
-        "scope": os.environ.get("AISLOP_SCOPE", ""),
-        "annotate": os.environ.get("AISLOP_ANNOTATE", "") == "true",
-        # Unset means the caller did not run the provisioning step;
-        # only an explicit 'false' marks the engines as missing.
-        "engines_ready": os.environ.get("AISLOP_ENGINES_READY", "true") != "false",
-        "summary_path": os.environ.get("GITHUB_STEP_SUMMARY"),
-        "server": os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
-        "repo": repo_override or os.environ.get("GITHUB_REPOSITORY", ""),
-        "sha": sha,
-        "short_sha": sha[:7] if sha else "?",
-    }
-
-
 def _render_header(
-    data: dict[str, Any], total: int, degraded: bool, ctx: dict[str, Any]
+    data: dict[str, object], total: int, degraded: bool, ctx: Context
 ) -> list[str]:
     """Render the score line, scan context, and finding totals."""
-    counts = data.get("summary")
-    if not isinstance(counts, dict):
-        counts = {}
+    counts = _string_keyed_dict(data.get("summary")) or {}
     score = data.get("score")
     label = data.get("label", "")
     out: list[str] = []
@@ -259,22 +201,21 @@ def _render_header(
     return out
 
 
-def _render_engines(data: dict[str, Any], coverage: list[Finding]) -> list[str]:
+def _render_engines(data: dict[str, object], coverage: list[Finding]) -> list[str]:
     """Render the per-engine issue and skip table.
 
     aislop's per-engine issue counts include coverage notices, so
     subtract them by engine; otherwise a run reading "No findings"
     would still show one Security issue.
     """
-    engines = data.get("engines")
-    if not isinstance(engines, dict) or not engines:
+    engines = _string_keyed_dict(data.get("engines"))
+    if not engines:
         return []
     notices: Counter[str] = Counter(item["engine"] for item in coverage)
     out = ["## Engines", "", "| Engine | Issues | Skipped |"]
     out.append("| --- | ---: | --- |")
-    for name, eng in engines.items():
-        if not isinstance(eng, dict):
-            eng = {}
+    for name, raw_engine in engines.items():
+        eng = _string_keyed_dict(raw_engine) or {}
         issues = eng.get("issues", 0)
         if isinstance(issues, int):
             issues = max(issues - notices.get(name, 0), 0)
@@ -301,7 +242,7 @@ def _render_breakdowns(
     return out
 
 
-def _render_findings_table(findings: list[Finding], ctx: dict[str, Any]) -> list[str]:
+def _render_findings_table(findings: list[Finding], ctx: Context) -> list[str]:
     """Render the detail table for the top findings."""
     total = len(findings)
     shown = findings[: ctx["top_n"]]
@@ -314,8 +255,6 @@ def _render_findings_table(findings: list[Finding], ctx: dict[str, Any]) -> list
     out.append("| --- | --- | --- | --- | --- |")
     for f in shown:
         level = f["level"]
-        if not isinstance(level, str):
-            level = "warning"
         lvl_label = _table_cell(LEVEL_LABEL.get(level, level))
         msg = _table_cell(f["msg"])
         if len(msg) > MAX_MSG_LEN:
@@ -328,7 +267,7 @@ def _render_findings_table(findings: list[Finding], ctx: dict[str, Any]) -> list
 
 
 def _print_console(
-    data: dict[str, Any],
+    data: dict[str, object],
     findings: list[Finding],
     coverage: list[Finding],
     level_counts: Counter[str],
@@ -364,7 +303,7 @@ def _emit_annotations(findings: list[Finding], top_n: int) -> None:
     """
     for f in findings[:top_n]:
         cmd = WARN_CMD.get(f["level"], "warning")
-        parts = []
+        parts: list[str] = []
         if f["file"]:
             parts.append(f"file={escape_wf_property(f['file'])}")
         if f["line"]:
@@ -385,11 +324,11 @@ def _write(lines: list[str], summary_path: str | None) -> None:
 
 def summarise() -> int:
     """Read the aislop report and write the summary; return exit code."""
-    ctx = _read_context()
+    ctx = read_context()
     title = "# \U0001f9f9 AI Slop Scan"
     if ctx["repo"]:
         title += f": {ctx['repo']}"
-    out = [title, ""]
+    out: list[str] = [title, ""]
 
     data = _load_report(ctx["json_path"])
     if data is None:

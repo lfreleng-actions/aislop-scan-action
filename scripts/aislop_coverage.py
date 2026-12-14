@@ -22,7 +22,7 @@ number of coverage notices in the report.
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, cast
 
 from wf_commands import escape_wf_data, escape_wf_property
 
@@ -47,7 +47,27 @@ ENGINES_ROW = (
     " that language was not scanned; see the engine provisioning step."
 )
 
-Finding = dict[str, Any]
+
+class Finding(TypedDict):
+    engine: str
+    rule: str
+    level: str
+    msg: str
+    help: str
+    file: str
+    line: int | None
+
+
+def _string_keyed_dict(value: object) -> dict[str, object] | None:
+    """Return a JSON object with string keys, or None for other values."""
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, object] = {}
+    for key, item in cast(dict[object, object], value).items():
+        if not isinstance(key, str):
+            return None
+        result[key] = item
+    return result
 
 
 def _table_cell(value: str) -> str:
@@ -62,9 +82,9 @@ def _table_cell(value: str) -> str:
     return "".join(cell)
 
 
-def is_notice(diag: dict[str, Any]) -> bool:
+def is_notice(diag: Finding) -> bool:
     """Return True when a diagnostic records coverage loss, not a defect."""
-    return diag.get("rule") in COVERAGE_RULES
+    return diag.get("rule", "") in COVERAGE_RULES
 
 
 def partition(diags: list[Finding]) -> tuple[list[Finding], list[Finding]]:
@@ -121,11 +141,18 @@ def emit_warnings(coverage: list[Finding]) -> None:
 def count_notices(report_path: Path) -> int:
     """Count coverage notices in a raw aislop JSON report."""
     with report_path.open(encoding="utf-8") as fh:
-        data = json.load(fh)
-    diags = data.get("diagnostics") if isinstance(data, dict) else None
+        data: object = json.load(fh)
+    document = _string_keyed_dict(data)
+    diags = document.get("diagnostics") if document is not None else None
     if not isinstance(diags, list):
         return 0
-    return sum(1 for d in diags if isinstance(d, dict) and is_notice(d))
+    count = 0
+    for raw_diag in cast(list[object], diags):
+        diag = _string_keyed_dict(raw_diag)
+        if diag is not None and isinstance(diag.get("rule"), str):
+            if diag["rule"] in COVERAGE_RULES:
+                count += 1
+    return count
 
 
 def main(argv: list[str]) -> int:

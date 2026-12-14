@@ -20,7 +20,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 GROUP_PIN = re.compile(
@@ -45,15 +45,30 @@ class ActionDefect(Exception):
     """The action's own default Ruff version cannot be read."""
 
 
-def read_toml(path: Path) -> dict[str, Any]:
+def _string_keyed_dict(value: object) -> dict[str, object] | None:
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, object] = {}
+    for key, item in cast(dict[object, object], value).items():
+        if not isinstance(key, str):
+            return None
+        result[key] = item
+    return result
+
+
+def read_toml(path: Path) -> dict[str, object]:
     # Older Ruff releases classify tomllib as third-party by default.
     import tomllib
 
     try:
         with path.open("rb") as stream:
-            return tomllib.load(stream)
+            data: object = tomllib.load(stream)
     except FileNotFoundError:
         return {}
+    table = _string_keyed_dict(data)
+    if table is None:
+        raise ValueError("expected a TOML table")
+    return table
 
 
 def unique_version(versions: set[str]) -> str:
@@ -65,16 +80,18 @@ def unique_version(versions: set[str]) -> str:
 
 
 def lock_pin(root: Path) -> str:
-    packages = read_toml(root / "uv.lock").get("package", [])
-    if not isinstance(packages, list) or not all(
-        isinstance(entry, dict) for entry in packages
-    ):
+    raw_packages = read_toml(root / "uv.lock").get("package", [])
+    if not isinstance(raw_packages, list):
         raise ValueError("expected [[package]] entries")
-    locked = {
-        entry["version"]
-        for entry in packages
-        if entry.get("name") == "ruff" and isinstance(entry.get("version"), str)
-    }
+    locked: set[str] = set()
+    for raw_entry in cast(list[object], raw_packages):
+        entry = _string_keyed_dict(raw_entry)
+        if entry is None:
+            raise ValueError("expected [[package]] entries")
+        name = entry.get("name")
+        version = entry.get("version")
+        if name == "ruff" and isinstance(version, str):
+            locked.add(version)
     version = unique_version(locked)
     if version and not re.fullmatch(VERSION, version):
         raise ValueError(f"Ruff version {version!r} is not an exact X.Y.Z")
@@ -82,13 +99,15 @@ def lock_pin(root: Path) -> str:
 
 
 def group_pin(root: Path) -> str:
-    groups = read_toml(root / "pyproject.toml").get("dependency-groups", {})
-    if not isinstance(groups, dict) or not all(
-        isinstance(requirements, list) for requirements in groups.values()
-    ):
+    raw_groups = read_toml(root / "pyproject.toml").get("dependency-groups", {})
+    groups = _string_keyed_dict(raw_groups)
+    if groups is None:
         raise ValueError("expected dependency groups to be arrays")
     pinned: set[str] = set()
-    for requirements in groups.values():
+    for raw_requirements in groups.values():
+        if not isinstance(raw_requirements, list):
+            raise ValueError("expected dependency groups to be arrays")
+        requirements = cast(list[object], raw_requirements)
         for requirement in requirements:
             if not isinstance(requirement, str):
                 continue

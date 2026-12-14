@@ -23,7 +23,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import NotRequired, TypedDict, cast
 
 SARIF_SCHEMA = (
     "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/"
@@ -34,11 +34,32 @@ INFORMATION_URI = "https://github.com/scanaislop/aislop"
 LEVELS = {"error": "error", "warning": "warning"}
 REQUIRED_STRINGS = ("rule", "filePath", "message")
 
-Diagnostic = dict[str, Any]
-
 
 class ReportError(ValueError):
     """The report cannot be converted; the message names the problem."""
+
+
+class Diagnostic(TypedDict):
+    rule: str
+    filePath: str
+    message: str
+    help: NotRequired[object]
+    severity: NotRequired[object]
+    line: NotRequired[object]
+    column: NotRequired[object]
+    changeContext: NotRequired[object]
+
+
+def _string_keyed_dict(value: object) -> dict[str, object] | None:
+    """Return a JSON object with string keys, or None for other values."""
+    if not isinstance(value, dict):
+        return None
+    result: dict[str, object] = {}
+    for key, item in cast(dict[object, object], value).items():
+        if not isinstance(key, str):
+            return None
+        result[key] = item
+    return result
 
 
 def _one_based(diag: Diagnostic, index: int, key: str) -> int:
@@ -51,32 +72,46 @@ def _one_based(diag: Diagnostic, index: int, key: str) -> int:
 
 def _check_diagnostic(diag: object, index: int) -> Diagnostic:
     """Return the diagnostic when it carries the fields SARIF needs."""
-    if not isinstance(diag, dict):
+    record = _string_keyed_dict(diag)
+    if record is None:
         raise ReportError(f"diagnostic {index} is not an object")
+    strings: dict[str, str] = {}
     for key in REQUIRED_STRINGS:
-        if not isinstance(diag.get(key), str):
+        value = record.get(key)
+        if not isinstance(value, str):
             raise ReportError(f"diagnostic {index} is missing string '{key}'")
-    return diag
+        strings[key] = value
+    return {
+        "rule": strings["rule"],
+        "filePath": strings["filePath"],
+        "message": strings["message"],
+        "help": record.get("help"),
+        "severity": record.get("severity"),
+        "line": record.get("line", 0),
+        "column": record.get("column", 0),
+        "changeContext": record.get("changeContext"),
+    }
 
 
-def _rule(diag: Diagnostic) -> dict[str, Any]:
+def _rule(diag: Diagnostic) -> dict[str, object]:
     """Describe a rule from the first diagnostic that raised it."""
     help_text = diag.get("help")
     if not isinstance(help_text, str) or not help_text:
         help_text = diag["message"]
-    return {
+    rule: dict[str, object] = {
         "id": diag["rule"],
         "name": diag["rule"],
         "shortDescription": {"text": diag["message"]},
         "help": {"text": help_text},
     }
+    return rule
 
 
-def _result(diag: Diagnostic, index: int, rule_index: int) -> dict[str, Any]:
+def _result(diag: Diagnostic, index: int, rule_index: int) -> dict[str, object]:
     """Build the SARIF result for one diagnostic."""
     severity = diag.get("severity")
     level = LEVELS.get(severity, "note") if isinstance(severity, str) else "note"
-    result: dict[str, Any] = {
+    result: dict[str, object] = {
         "ruleId": diag["rule"],
         "ruleIndex": rule_index,
         "level": level,
@@ -102,29 +137,34 @@ def _result(diag: Diagnostic, index: int, rule_index: int) -> dict[str, Any]:
     return result
 
 
-def to_sarif(report: object) -> dict[str, Any]:
+def to_sarif(report: object) -> dict[str, object]:
     """Return the SARIF log for a parsed aislop JSON report.
 
     Every diagnostic becomes a result, coverage notices included, in
     report order; callers decide what to count.
     """
-    if not isinstance(report, dict):
+    document = _string_keyed_dict(report)
+    if document is None:
         raise ReportError("report is not a JSON object")
-    version = report.get("cliVersion")
+    version = document.get("cliVersion")
     if not isinstance(version, str) or not version:
         raise ReportError("report is missing string 'cliVersion'")
-    raw = report.get("diagnostics")
+    raw = document.get("diagnostics")
     if not isinstance(raw, list):
         raise ReportError("report 'diagnostics' is not a list")
-    diags = [_check_diagnostic(d, i) for i, d in enumerate(raw)]
-    rules: list[dict[str, Any]] = []
+    diags: list[Diagnostic] = []
+    for index, diagnostic in enumerate(cast(list[object], raw)):
+        diags.append(_check_diagnostic(diagnostic, index))
+    rules: list[dict[str, object]] = []
     indices: dict[str, int] = {}
     for diag in diags:
         if diag["rule"] not in indices:
             indices[diag["rule"]] = len(rules)
             rules.append(_rule(diag))
-    results = [_result(d, i, indices[d["rule"]]) for i, d in enumerate(diags)]
-    return {
+    results: list[dict[str, object]] = []
+    for index, diag in enumerate(diags):
+        results.append(_result(diag, index, indices[diag["rule"]]))
+    sarif: dict[str, object] = {
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
         "runs": [
@@ -141,6 +181,7 @@ def to_sarif(report: object) -> dict[str, Any]:
             }
         ],
     }
+    return sarif
 
 
 def load_report(path: Path) -> object:
