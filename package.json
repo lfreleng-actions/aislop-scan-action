@@ -14,7 +14,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
-    "aislop": "0.24.2"
+    "aislop": "0.25.1"
   },
   "overrides": {
     "ip-address": "^10.5.1",
